@@ -689,13 +689,16 @@ void draw_scene(Avatar *a)
 			}
 		}
 
-		float mw = a->mouth_w;
-		float mx0 = 4.f - mw / 2.f;
-		float mr0 = (float)a->mouth_row;
-		if (a->mouth_on && open > 0.1f) {
-			float mr1 = std::min(mr0 + 0.5f + open * (a->mouth_h - 0.5f), 8.f);
-			rect(mx0, mr0, mx0 + mw, mr1, mcol);
-		}
+float mw = a->mouth_w;
+float mx0 = 4.f - mw / 2.f;
+float mr1 = (float)a->mouth_row;
+
+if (a->mouth_on && open > 0.1f) {
+    float mouth_height = 0.5f + open * (a->mouth_h - 0.5f);
+    float mr0 = std::max(0.f, mr1 - mouth_height);
+
+    rect(mx0, mr0, mx0 + mw, mr1, mcol);
+}
 
 		if (a->guides) {
 			vec4 g1, g2;
