@@ -56,6 +56,10 @@ struct Avatar {
 	int eye_type = 0;
 	int eye_row = 4;
 	int eye_inset = 1;
+	int eye_w = 2;
+	int eye_h = 2;
+	bool guides = false;
+	float mouth_h = 1.5f;
 	uint32_t eye_color = 0xFF181818;
 	bool blink_on = true;
 	float blink_min = 2.f;
@@ -269,6 +273,10 @@ void sa_update(void *data, obs_data_t *s)
 	a->eye_color = (uint32_t)obs_data_get_int(s, "eye_color");
 	a->eye_row = (int)obs_data_get_int(s, "eye_row");
 	a->eye_inset = (int)obs_data_get_int(s, "eye_inset");
+	a->eye_w = (int)obs_data_get_int(s, "eye_w");
+	a->eye_h = (int)obs_data_get_int(s, "eye_h");
+	a->guides = obs_data_get_bool(s, "guides");
+	a->mouth_h = (float)obs_data_get_double(s, "mouth_h");
 	a->blink_on = obs_data_get_bool(s, "blink_on");
 	a->blink_min = (float)obs_data_get_double(s, "blink_min");
 	a->blink_max = std::max(a->blink_min, (float)obs_data_get_double(s, "blink_max"));
@@ -296,6 +304,10 @@ void sa_defaults(obs_data_t *s)
 	obs_data_set_default_int(s, "eye_color", 0xFF181818);
 	obs_data_set_default_int(s, "eye_row", 4);
 	obs_data_set_default_int(s, "eye_inset", 1);
+	obs_data_set_default_int(s, "eye_w", 2);
+	obs_data_set_default_int(s, "eye_h", 2);
+	obs_data_set_default_bool(s, "guides", false);
+	obs_data_set_default_double(s, "mouth_h", 1.5);
 	obs_data_set_default_bool(s, "blink_on", true);
 	obs_data_set_default_double(s, "blink_min", 2.0);
 	obs_data_set_default_double(s, "blink_max", 6.0);
@@ -351,7 +363,9 @@ obs_properties_t *sa_props(void *)
 		obs_property_list_add_int(et, names[i], i);
 	obs_properties_add_color(eyes, "eye_color", "Eye color");
 	obs_properties_add_int_slider(eyes, "eye_row", "Eye row", 2, 6, 1);
-	obs_properties_add_int_slider(eyes, "eye_inset", "Eye inset", 0, 2, 1);
+	obs_properties_add_int_slider(eyes, "eye_inset", "Eye inset (from side)", 0, 3, 1);
+	obs_properties_add_int_slider(eyes, "eye_w", "Eye width (pixels)", 1, 3, 1);
+	obs_properties_add_int_slider(eyes, "eye_h", "Eye height (pixels)", 1, 3, 1);
 	obs_properties_add_group(p, "eyes_group", "Eyes", OBS_GROUP_NORMAL, eyes);
 
 	obs_properties_t *blink = obs_properties_create();
@@ -365,10 +379,12 @@ obs_properties_t *sa_props(void *)
 	obs_properties_t *mouth = obs_properties_create();
 	obs_properties_add_bool(mouth, "mouth_on", "Open mouth when talking");
 	obs_properties_add_float_slider(mouth, "mouth_w", "Mouth width", 1.0, 6.0, 0.5);
-	obs_properties_add_int_slider(mouth, "mouth_row", "Mouth row", 5, 7, 1);
+	obs_properties_add_int_slider(mouth, "mouth_row", "Mouth row", 4, 7, 1);
+	obs_properties_add_float_slider(mouth, "mouth_h", "Mouth max height", 1.0, 3.0, 0.25);
 	obs_properties_add_color(mouth, "mouth_color", "Mouth color");
 	obs_properties_add_group(p, "mouth_group", "Mouth", OBS_GROUP_NORMAL, mouth);
 
+	obs_properties_add_bool(p, "guides", "Show alignment guides (pink = eyes, cyan = mouth)");
 	obs_properties_add_float_slider(p, "sway", "Head sway", 0.0, 3.0, 0.05);
 	obs_properties_add_float_slider(p, "bounce", "Talk bounce", 0.0, 3.0, 0.05);
 	return p;
@@ -588,53 +604,71 @@ void draw_scene(Avatar *a)
 
 		bool closed = a->blink_left > 0.f;
 		float ey = (float)a->eye_row;
+		float ew = (float)a->eye_w;
+		float eh = (float)a->eye_h;
+		float sx = ew / 2.f;
+		float sy = eh / 2.f;
 		for (int side = 0; side < 2; side++) {
-			float ex = side == 0 ? (float)a->eye_inset : 8.f - a->eye_inset - 2.f;
+			float ex = side == 0 ? (float)a->eye_inset : 8.f - (float)a->eye_inset - ew;
+			auto er = [&](float x0, float y0, float x1, float y1, const vec4 &col) {
+				rect(ex + x0 * sx, ey + y0 * sy, ex + x1 * sx, ey + y1 * sy, col);
+			};
 			if (a->eye_type != 0 || closed)
-				rect(ex, ey, ex + 2.f, ey + 2.f, tone);
+				rect(ex, ey, ex + ew, ey + eh, tone);
 			if (closed) {
-				rect(ex, ey + 1.f, ex + 2.f, ey + 1.5f, ecol);
+				er(0.f, 1.f, 2.f, 1.5f, ecol);
 				continue;
 			}
 			switch (a->eye_type) {
 			case 1:
-				rect(ex + 0.5f, ey, ex + 1.5f, ey + 2.f, ecol);
+				er(0.5f, 0.f, 1.5f, 2.f, ecol);
 				break;
 			case 2:
-				rect(ex, ey, ex + 2.f, ey + 2.f, white);
-				rect(ex + 0.5f, ey + 0.5f, ex + 1.5f, ey + 1.5f, ecol);
+				er(0.f, 0.f, 2.f, 2.f, white);
+				er(0.5f, 0.5f, 1.5f, 1.5f, ecol);
 				break;
 			case 3:
-				rect(ex, ey + 0.5f, ex + 2.f, ey + 1.f, ecol);
-				rect(ex, ey + 1.f, ex + 0.5f, ey + 1.5f, ecol);
-				rect(ex + 1.5f, ey + 1.f, ex + 2.f, ey + 1.5f, ecol);
+				er(0.f, 0.5f, 2.f, 1.f, ecol);
+				er(0.f, 1.f, 0.5f, 1.5f, ecol);
+				er(1.5f, 1.f, 2.f, 1.5f, ecol);
 				break;
 			case 4:
-				rect(ex, ey + 1.f, ex + 2.f, ey + 2.f, white);
-				rect(ex + 0.5f, ey + 1.f, ex + 1.5f, ey + 2.f, ecol);
-				rect(ex, ey + 0.75f, ex + 2.f, ey + 1.f, ecol);
+				er(0.f, 1.f, 2.f, 2.f, white);
+				er(0.5f, 1.f, 1.5f, 2.f, ecol);
+				er(0.f, 0.75f, 2.f, 1.f, ecol);
 				break;
 			case 5:
-				rect(ex, ey, ex + 0.5f, ey + 0.5f, ecol);
-				rect(ex + 1.5f, ey, ex + 2.f, ey + 0.5f, ecol);
-				rect(ex + 0.75f, ey + 0.75f, ex + 1.25f, ey + 1.25f, ecol);
-				rect(ex, ey + 1.5f, ex + 0.5f, ey + 2.f, ecol);
-				rect(ex + 1.5f, ey + 1.5f, ex + 2.f, ey + 2.f, ecol);
+				er(0.f, 0.f, 0.5f, 0.5f, ecol);
+				er(1.5f, 0.f, 2.f, 0.5f, ecol);
+				er(0.75f, 0.75f, 1.25f, 1.25f, ecol);
+				er(0.f, 1.5f, 0.5f, 2.f, ecol);
+				er(1.5f, 1.5f, 2.f, 2.f, ecol);
 				break;
 			case 6:
-				rect(ex, ey + 1.f, ex + 2.f, ey + 1.5f, ecol);
+				er(0.f, 1.f, 2.f, 1.5f, ecol);
 				break;
 			default:
 				break;
 			}
 		}
 
+		float mw = a->mouth_w;
+		float mx0 = 4.f - mw / 2.f;
+		float mr0 = (float)a->mouth_row;
 		if (a->mouth_on && open > 0.1f) {
-			float w = a->mouth_w;
-			float x0 = 4.f - w / 2.f;
-			float r0 = (float)a->mouth_row;
-			float r1 = std::min(r0 + 0.75f + open * 1.25f, 8.f);
-			rect(x0, r0, x0 + w, r1, mcol);
+			float mr1 = std::min(mr0 + 0.5f + open * (a->mouth_h - 0.5f), 8.f);
+			rect(mx0, mr0, mx0 + mw, mr1, mcol);
+		}
+
+		if (a->guides) {
+			vec4 g1, g2;
+			vec4_set(&g1, 1.f, 0.f, 1.f, 0.55f);
+			vec4_set(&g2, 0.f, 1.f, 1.f, 0.55f);
+			for (int side = 0; side < 2; side++) {
+				float ex = side == 0 ? (float)a->eye_inset : 8.f - (float)a->eye_inset - ew;
+				rect(ex, ey, ex + ew, ey + eh, g1);
+			}
+			rect(mx0, mr0, mx0 + mw, std::min(mr0 + a->mouth_h, 8.f), g2);
 		}
 		gs_matrix_pop();
 	}
