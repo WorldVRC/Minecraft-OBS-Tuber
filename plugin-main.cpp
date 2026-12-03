@@ -676,7 +676,7 @@ void sa_render(void *data, gs_effect_t *)
 	gs_blend_state_push();
 	gs_blend_function(GS_BLEND_ONE, GS_BLEND_INVSRCALPHA);
 	while (gs_effect_loop(eff, "Draw"))
-		gs_draw_sprite(tex, 0, a->width, a->height);
+		gs_draw_sprite(tex, GS_FLIP_V, a->width, a->height);
 	gs_blend_state_pop();
 }
 
