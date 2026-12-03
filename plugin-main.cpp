@@ -152,26 +152,10 @@ void load_skin(Avatar *a)
 				x = y = 0;
 			return px + ((size_t)y * w + x) * 4;
 		};
-		// Sample the forehead, not the eye/mouth area. This color is used to
-		// cleanly cover the skin's original eyes while a procedural blink or
-		// alternate eye style is being drawn.
-		const float samples[][2] = {{9.f, 8.f}, {14.f, 8.f}, {9.f, 9.f}, {14.f, 9.f}};
-		float rgb[3] = {0.f, 0.f, 0.f};
-		int sample_count = 0;
-		for (const auto &sample : samples) {
-			const uint8_t *p = at(sample[0], sample[1]);
-			if (p[3] == 0)
-				continue;
-			rgb[0] += (bgr ? p[2] : p[0]) / 255.f;
-			rgb[1] += p[1] / 255.f;
-			rgb[2] += (bgr ? p[0] : p[2]) / 255.f;
-			++sample_count;
-		}
-		if (sample_count > 0) {
-			a->tone[0] = rgb[0] / sample_count;
-			a->tone[1] = rgb[1] / sample_count;
-			a->tone[2] = rgb[2] / sample_count;
-		}
+		const uint8_t *p = at(8.f, 13.f);
+		a->tone[0] = (bgr ? p[2] : p[0]) / 255.f;
+		a->tone[1] = p[1] / 255.f;
+		a->tone[2] = (bgr ? p[0] : p[2]) / 255.f;
 		if (h >= w && a->img.format != GS_BGRX)
 			a->detected_slim = at(55.f, 25.f)[3] == 0;
 	}
@@ -190,8 +174,7 @@ void start_blink(Avatar *a, bool allow_double)
 vec4 color_from(uint32_t c)
 {
 	vec4 v;
-	// OBS color properties are stored as 0xRRGGBB (alpha is not included).
-	vec4_set(&v, ((c >> 16) & 0xFF) / 255.f, ((c >> 8) & 0xFF) / 255.f, (c & 0xFF) / 255.f, 1.f);
+	vec4_set(&v, (c & 0xFF) / 255.f, ((c >> 8) & 0xFF) / 255.f, ((c >> 16) & 0xFF) / 255.f, 1.f);
 	return v;
 }
 
@@ -218,30 +201,28 @@ void emit_box(const TexInfo &t, float ux, float uy, float w, float h, float d, V
 	float y0 = c.y - hy, y1 = c.y + hy;
 	float z0 = c.z - hz, z1 = c.z + hz;
 
-	auto face = [&](V3 a, V3 b, V3 cc, V3 dd, float px, float py, float pw, float ph,
-			bool flip_u) {
+	auto face = [&](V3 a, V3 b, V3 cc, V3 dd, float px, float py, float pw, float ph) {
 		float u0 = px * t.k / t.w, u1 = (px + pw) * t.k / t.w;
 		float v0 = py * t.k / t.h, v1 = (py + ph) * t.k / t.h;
-		// Mirrored limbs need every face mirrored. The underside of a normal
-		// Minecraft cuboid has the opposite horizontal orientation to its top.
-		if (mirror != flip_u)
+		if (mirror)
 			std::swap(u0, u1);
 		emit_quad(a, b, cc, dd, u0, v0, u1, v1);
 	};
 
-	face({x0, y1, z1}, {x1, y1, z1}, {x1, y0, z1}, {x0, y0, z1}, ux + d, uy + d, w, h, false);
-	face({x1, y1, z0}, {x0, y1, z0}, {x0, y0, z0}, {x1, y0, z0}, ux + d + w + d, uy + d, w, h, false);
-	face({x0, y1, z0}, {x1, y1, z0}, {x1, y1, z1}, {x0, y1, z1}, ux + d, uy, w, d, false);
-	face({x0, y0, z1}, {x1, y0, z1}, {x1, y0, z0}, {x0, y0, z0}, ux + d + w, uy, w, d, true);
+	face({x0, y1, z1}, {x1, y1, z1}, {x1, y0, z1}, {x0, y0, z1}, ux + d, uy + d, w, h);
+	face({x1, y1, z0}, {x0, y1, z0}, {x0, y0, z0}, {x1, y0, z0}, ux + d + w + d, uy + d, w, h);
+	face({x0, y1, z0}, {x1, y1, z0}, {x1, y1, z1}, {x0, y1, z1}, ux + d, uy, w, d);
+	face({x0, y0, z0}, {x1, y0, z0}, {x1, y0, z1}, {x0, y0, z1}, ux + d + w, uy, w, d);
 	float rx = mirror ? ux + d + w : ux;
 	float lx = mirror ? ux : ux + d + w;
-	face({x0, y1, z0}, {x0, y1, z1}, {x0, y0, z1}, {x0, y0, z0}, rx, uy + d, d, h, false);
-	face({x1, y1, z1}, {x1, y1, z0}, {x1, y0, z0}, {x1, y0, z1}, lx, uy + d, d, h, false);
+	face({x0, y1, z0}, {x0, y1, z1}, {x0, y0, z1}, {x0, y0, z0}, rx, uy + d, d, h);
+	face({x1, y1, z1}, {x1, y1, z0}, {x1, y0, z0}, {x1, y0, z1}, lx, uy + d, d, h);
 }
 
 void solid_rect(gs_eparam_t *cp, const vec4 &col, float x0, float yt, float x1, float yb, float z)
 {
 	gs_effect_set_vec4(cp, &col);
+	gs_effect_update_params(gs_get_effect());
 	gs_render_start(true);
 	gs_vertex3f(x0, yt, z);
 	gs_vertex3f(x1, yt, z);
@@ -512,7 +493,7 @@ void draw_scene(Avatar *a)
 	float jump = std::fabs(std::sin(t * 13.f)) * open * 1.2f * a->bounce;
 	float breathe = std::sin(t * 2.f) * 0.2f;
 	float head_yaw = (std::sin(t * 0.7f) * 0.07f + std::sin(t * 1.9f) * 0.02f) * a->sway;
-	float head_pitch = (std::sin(t * 1.1f) * 0.04f + open * 0.06f * std::sin(t * 9.f)) * a->sway;
+	float head_pitch = -(std::sin(t * 1.1f) * 0.04f + open * 0.06f * std::sin(t * 9.f)) * a->sway;
 	float head_roll = std::sin(t * 0.5f) * 0.03f * a->sway;
 	float swing = std::sin(t * 8.f) * 0.18f * open * a->bounce;
 	float idle_arm = std::sin(t * 1.5f) * 0.03f;
@@ -525,7 +506,7 @@ void draw_scene(Avatar *a)
 	gs_matrix_push();
 	gs_matrix_identity();
 	gs_matrix_translate3f(0.f, 0.f, -dist);
-	gs_matrix_rotaa4f(1.f, 0.f, 0.f, a->cam_pitch * kPi / 180.f);
+	gs_matrix_rotaa4f(1.f, 0.f, 0.f, -a->cam_pitch * kPi / 180.f);
 	gs_matrix_rotaa4f(0.f, 1.f, 0.f, a->cam_yaw * kPi / 180.f);
 	gs_matrix_translate3f(0.f, -16.f + breathe + jump, 0.f);
 
@@ -593,9 +574,6 @@ void draw_scene(Avatar *a)
 	ecol = color_from(a->eye_color);
 	mcol = color_from(a->mouth_color);
 
-	// Facial features are a deliberate overlay on the front of the head.
-	// Do not let the head's hat/overlay depth buffer hide them.
-	gs_enable_depth_test(false);
 	while (gs_effect_loop(solid, "Draw")) {
 		gs_matrix_push();
 		gs_matrix_translate3f(0.f, 24.f, 0.f);
@@ -651,21 +629,15 @@ void draw_scene(Avatar *a)
 			}
 		}
 
-		if (a->mouth_on) {
-			// Keep a small closed-mouth line visible while idle. Audio only
-			// controls how far the mouth opens; it no longer controls whether
-			// the mouth exists at all.
+		if (a->mouth_on && open > 0.1f) {
 			float w = a->mouth_w;
 			float x0 = 4.f - w / 2.f;
 			float r0 = (float)a->mouth_row;
-			float open_amount = std::clamp(open, 0.f, 1.f);
-			float thickness = 0.45f + open_amount * 1.55f;
-			float r1 = std::min(r0 + thickness, 8.f);
+			float r1 = std::min(r0 + 0.75f + open * 1.25f, 8.f);
 			rect(x0, r0, x0 + w, r1, mcol);
 		}
 		gs_matrix_pop();
 	}
-	gs_enable_depth_test(true);
 
 	gs_matrix_pop();
 	gs_projection_pop();
