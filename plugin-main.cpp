@@ -152,10 +152,26 @@ void load_skin(Avatar *a)
 				x = y = 0;
 			return px + ((size_t)y * w + x) * 4;
 		};
-		const uint8_t *p = at(8.f, 13.f);
-		a->tone[0] = (bgr ? p[2] : p[0]) / 255.f;
-		a->tone[1] = p[1] / 255.f;
-		a->tone[2] = (bgr ? p[0] : p[2]) / 255.f;
+		// Sample the forehead, not the eye/mouth area. This color is used to
+		// cleanly cover the skin's original eyes while a procedural blink or
+		// alternate eye style is being drawn.
+		const float samples[][2] = {{9.f, 8.f}, {14.f, 8.f}, {9.f, 9.f}, {14.f, 9.f}};
+		float rgb[3] = {0.f, 0.f, 0.f};
+		int sample_count = 0;
+		for (const auto &sample : samples) {
+			const uint8_t *p = at(sample[0], sample[1]);
+			if (p[3] == 0)
+				continue;
+			rgb[0] += (bgr ? p[2] : p[0]) / 255.f;
+			rgb[1] += p[1] / 255.f;
+			rgb[2] += (bgr ? p[0] : p[2]) / 255.f;
+			++sample_count;
+		}
+		if (sample_count > 0) {
+			a->tone[0] = rgb[0] / sample_count;
+			a->tone[1] = rgb[1] / sample_count;
+			a->tone[2] = rgb[2] / sample_count;
+		}
 		if (h >= w && a->img.format != GS_BGRX)
 			a->detected_slim = at(55.f, 25.f)[3] == 0;
 	}
@@ -174,7 +190,8 @@ void start_blink(Avatar *a, bool allow_double)
 vec4 color_from(uint32_t c)
 {
 	vec4 v;
-	vec4_set(&v, (c & 0xFF) / 255.f, ((c >> 8) & 0xFF) / 255.f, ((c >> 16) & 0xFF) / 255.f, 1.f);
+	// OBS color properties are stored as 0xRRGGBB (alpha is not included).
+	vec4_set(&v, ((c >> 16) & 0xFF) / 255.f, ((c >> 8) & 0xFF) / 255.f, (c & 0xFF) / 255.f, 1.f);
 	return v;
 }
 
@@ -201,22 +218,25 @@ void emit_box(const TexInfo &t, float ux, float uy, float w, float h, float d, V
 	float y0 = c.y - hy, y1 = c.y + hy;
 	float z0 = c.z - hz, z1 = c.z + hz;
 
-	auto face = [&](V3 a, V3 b, V3 cc, V3 dd, float px, float py, float pw, float ph) {
+	auto face = [&](V3 a, V3 b, V3 cc, V3 dd, float px, float py, float pw, float ph,
+			bool flip_u) {
 		float u0 = px * t.k / t.w, u1 = (px + pw) * t.k / t.w;
 		float v0 = py * t.k / t.h, v1 = (py + ph) * t.k / t.h;
-		if (mirror)
+		// Mirrored limbs need every face mirrored. The underside of a normal
+		// Minecraft cuboid has the opposite horizontal orientation to its top.
+		if (mirror != flip_u)
 			std::swap(u0, u1);
 		emit_quad(a, b, cc, dd, u0, v0, u1, v1);
 	};
 
-	face({x0, y1, z1}, {x1, y1, z1}, {x1, y0, z1}, {x0, y0, z1}, ux + d, uy + d, w, h);
-	face({x1, y1, z0}, {x0, y1, z0}, {x0, y0, z0}, {x1, y0, z0}, ux + d + w + d, uy + d, w, h);
-	face({x0, y1, z0}, {x1, y1, z0}, {x1, y1, z1}, {x0, y1, z1}, ux + d, uy, w, d);
-	face({x0, y0, z1}, {x1, y0, z1}, {x1, y0, z0}, {x0, y0, z0}, ux + d + w, uy, w, d);
+	face({x0, y1, z1}, {x1, y1, z1}, {x1, y0, z1}, {x0, y0, z1}, ux + d, uy + d, w, h, false);
+	face({x1, y1, z0}, {x0, y1, z0}, {x0, y0, z0}, {x1, y0, z0}, ux + d + w + d, uy + d, w, h, false);
+	face({x0, y1, z0}, {x1, y1, z0}, {x1, y1, z1}, {x0, y1, z1}, ux + d, uy, w, d, false);
+	face({x0, y0, z1}, {x1, y0, z1}, {x1, y0, z0}, {x0, y0, z0}, ux + d + w, uy, w, d, true);
 	float rx = mirror ? ux + d + w : ux;
 	float lx = mirror ? ux : ux + d + w;
-	face({x0, y1, z0}, {x0, y1, z1}, {x0, y0, z1}, {x0, y0, z0}, rx, uy + d, d, h);
-	face({x1, y1, z1}, {x1, y1, z0}, {x1, y0, z0}, {x1, y0, z1}, lx, uy + d, d, h);
+	face({x0, y1, z0}, {x0, y1, z1}, {x0, y0, z1}, {x0, y0, z0}, rx, uy + d, d, h, false);
+	face({x1, y1, z1}, {x1, y1, z0}, {x1, y0, z0}, {x1, y0, z1}, lx, uy + d, d, h, false);
 }
 
 void solid_rect(gs_eparam_t *cp, const vec4 &col, float x0, float yt, float x1, float yb, float z)
@@ -628,11 +648,16 @@ void draw_scene(Avatar *a)
 			}
 		}
 
-		if (a->mouth_on && open > 0.1f) {
+		if (a->mouth_on) {
+			// Keep a small closed-mouth line visible while idle. Audio only
+			// controls how far the mouth opens; it no longer controls whether
+			// the mouth exists at all.
 			float w = a->mouth_w;
 			float x0 = 4.f - w / 2.f;
 			float r0 = (float)a->mouth_row;
-			float r1 = std::min(r0 + 0.75f + open * 1.25f, 8.f);
+			float open_amount = std::clamp(open, 0.f, 1.f);
+			float thickness = 0.45f + open_amount * 1.55f;
+			float r1 = std::min(r0 + thickness, 8.f);
 			rect(x0, r0, x0 + w, r1, mcol);
 		}
 		gs_matrix_pop();
