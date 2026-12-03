@@ -61,6 +61,9 @@ struct Avatar {
 	bool guides = false;
 	float mouth_h = 1.5f;
 	uint32_t eye_color = 0xFF181818;
+	uint32_t blink_color = 0xFF181818;
+	bool sitting = false;
+	float sit = 0.f;
 	bool blink_on = true;
 	float blink_min = 2.f;
 	float blink_max = 6.f;
@@ -69,6 +72,8 @@ struct Avatar {
 	bool mouth_on = true;
 	float mouth_w = 4.f;
 	int mouth_row = 6;
+	int mouth_open_mode = 1;
+	float mouth_offset = 0.5f;
 	uint32_t mouth_color = 0xFF101028;
 	float sway = 1.f;
 	float bounce = 1.f;
@@ -85,6 +90,7 @@ struct Avatar {
 
 	obs_hotkey_id hk_blink = OBS_INVALID_HOTKEY_ID;
 	obs_hotkey_id hk_eyes = OBS_INVALID_HOTKEY_ID;
+	obs_hotkey_id hk_sit = OBS_INVALID_HOTKEY_ID;
 };
 
 const int kEyeTypeCount = 7;
@@ -271,6 +277,8 @@ void sa_update(void *data, obs_data_t *s)
 	a->arm_mode = (int)obs_data_get_int(s, "arm_mode");
 	a->eye_type = (int)obs_data_get_int(s, "eye_type");
 	a->eye_color = (uint32_t)obs_data_get_int(s, "eye_color");
+	a->blink_color = (uint32_t)obs_data_get_int(s, "blink_color");
+	a->sitting = obs_data_get_bool(s, "sitting");
 	a->eye_row = (int)obs_data_get_int(s, "eye_row");
 	a->eye_inset = (int)obs_data_get_int(s, "eye_inset");
 	a->eye_w = (int)obs_data_get_int(s, "eye_w");
@@ -285,6 +293,8 @@ void sa_update(void *data, obs_data_t *s)
 	a->mouth_on = obs_data_get_bool(s, "mouth_on");
 	a->mouth_w = (float)obs_data_get_double(s, "mouth_w");
 	a->mouth_row = (int)obs_data_get_int(s, "mouth_row");
+	a->mouth_open_mode = (int)obs_data_get_int(s, "mouth_open_mode");
+	a->mouth_offset = (float)obs_data_get_double(s, "mouth_offset");
 	a->mouth_color = (uint32_t)obs_data_get_int(s, "mouth_color");
 	a->sway = (float)obs_data_get_double(s, "sway");
 	a->bounce = (float)obs_data_get_double(s, "bounce");
@@ -302,6 +312,8 @@ void sa_defaults(obs_data_t *s)
 	obs_data_set_default_int(s, "arm_mode", 0);
 	obs_data_set_default_int(s, "eye_type", 0);
 	obs_data_set_default_int(s, "eye_color", 0xFF181818);
+	obs_data_set_default_int(s, "blink_color", 0xFF181818);
+	obs_data_set_default_bool(s, "sitting", false);
 	obs_data_set_default_int(s, "eye_row", 4);
 	obs_data_set_default_int(s, "eye_inset", 1);
 	obs_data_set_default_int(s, "eye_w", 2);
@@ -316,6 +328,8 @@ void sa_defaults(obs_data_t *s)
 	obs_data_set_default_bool(s, "mouth_on", true);
 	obs_data_set_default_double(s, "mouth_w", 4.0);
 	obs_data_set_default_int(s, "mouth_row", 6);
+	obs_data_set_default_int(s, "mouth_open_mode", 1);
+	obs_data_set_default_double(s, "mouth_offset", 0.5);
 	obs_data_set_default_int(s, "mouth_color", 0xFF101028);
 	obs_data_set_default_double(s, "sway", 1.0);
 	obs_data_set_default_double(s, "bounce", 1.0);
@@ -370,6 +384,7 @@ obs_properties_t *sa_props(void *)
 
 	obs_properties_t *blink = obs_properties_create();
 	obs_properties_add_bool(blink, "blink_on", "Auto blink");
+	obs_properties_add_color(blink, "blink_color", "Blink color");
 	obs_properties_add_float_slider(blink, "blink_min", "Min interval (s)", 0.5, 10.0, 0.1);
 	obs_properties_add_float_slider(blink, "blink_max", "Max interval (s)", 1.0, 15.0, 0.1);
 	obs_properties_add_float_slider(blink, "blink_ms", "Blink length (ms)", 40.0, 500.0, 5.0);
@@ -380,11 +395,18 @@ obs_properties_t *sa_props(void *)
 	obs_properties_add_bool(mouth, "mouth_on", "Open mouth when talking");
 	obs_properties_add_float_slider(mouth, "mouth_w", "Mouth width", 1.0, 6.0, 0.5);
 	obs_properties_add_int_slider(mouth, "mouth_row", "Mouth row", 4, 7, 1);
+	obs_property_t *om = obs_properties_add_list(mouth, "mouth_open_mode", "Open from",
+						     OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_INT);
+	obs_property_list_add_int(om, "Top", 0);
+	obs_property_list_add_int(om, "Middle", 1);
+	obs_property_list_add_int(om, "Bottom", 2);
+	obs_properties_add_float_slider(mouth, "mouth_offset", "Vertical offset", -2.0, 2.0, 0.25);
 	obs_properties_add_float_slider(mouth, "mouth_h", "Mouth max height", 1.0, 3.0, 0.25);
 	obs_properties_add_color(mouth, "mouth_color", "Mouth color");
 	obs_properties_add_group(p, "mouth_group", "Mouth", OBS_GROUP_NORMAL, mouth);
 
 	obs_properties_add_bool(p, "guides", "Show alignment guides (pink = eyes, cyan = mouth)");
+	obs_properties_add_bool(p, "sitting", "Sitting pose");
 	obs_properties_add_float_slider(p, "sway", "Head sway", 0.0, 3.0, 0.05);
 	obs_properties_add_float_slider(p, "bounce", "Talk bounce", 0.0, 3.0, 0.05);
 	return p;
@@ -404,6 +426,17 @@ void hk_eyes(void *data, obs_hotkey_id, obs_hotkey_t *, bool pressed)
 	a->eye_type = (a->eye_type + 1) % kEyeTypeCount;
 	obs_data_t *st = obs_source_get_settings(a->self);
 	obs_data_set_int(st, "eye_type", a->eye_type);
+	obs_data_release(st);
+}
+
+void hk_sit(void *data, obs_hotkey_id, obs_hotkey_t *, bool pressed)
+{
+	if (!pressed)
+		return;
+	Avatar *a = static_cast<Avatar *>(data);
+	a->sitting = !a->sitting;
+	obs_data_t *st = obs_source_get_settings(a->self);
+	obs_data_set_bool(st, "sitting", a->sitting);
 	obs_data_release(st);
 }
 
@@ -427,6 +460,7 @@ void *sa_create(obs_data_t *settings, obs_source_t *source)
 	sa_update(a, settings);
 	a->hk_blink = obs_hotkey_register_source(source, "skin_avatar.blink", "Skin Avatar: Blink", hk_blink, a);
 	a->hk_eyes = obs_hotkey_register_source(source, "skin_avatar.eyes", "Skin Avatar: Next eye type", hk_eyes, a);
+	a->hk_sit = obs_hotkey_register_source(source, "skin_avatar.sit", "Skin Avatar: Toggle sitting", hk_sit, a);
 	return a;
 }
 
@@ -459,6 +493,7 @@ void sa_tick(void *data, float dt)
 {
 	Avatar *a = static_cast<Avatar *>(data);
 	a->t += dt;
+	a->sit += ((a->sitting ? 1.f : 0.f) - a->sit) * std::min(1.f, dt * 6.f);
 
 	if (!a->audio_src && !a->audio_name.empty()) {
 		a->retry -= dt;
@@ -506,7 +541,8 @@ void draw_scene(Avatar *a)
 	float t = a->t;
 	float open = a->open;
 
-	float jump = std::fabs(std::sin(t * 13.f)) * open * 1.2f * a->bounce;
+	float sp = a->sit * a->sit * (3.f - 2.f * a->sit);
+	float jump = std::fabs(std::sin(t * 13.f)) * open * 1.2f * a->bounce * (1.f - 0.6f * sp);
 	float breathe = std::sin(t * 2.f) * 0.2f;
 	float head_yaw = (std::sin(t * 0.7f) * 0.07f + std::sin(t * 1.9f) * 0.02f) * a->sway;
 	float head_pitch = (std::sin(t * 1.1f) * 0.04f + open * 0.06f * std::sin(t * 9.f)) * a->sway;
@@ -524,7 +560,7 @@ void draw_scene(Avatar *a)
 	gs_matrix_translate3f(0.f, 0.f, -dist);
 	gs_matrix_rotaa4f(1.f, 0.f, 0.f, a->cam_pitch * kPi / 180.f);
 	gs_matrix_rotaa4f(0.f, 1.f, 0.f, a->cam_yaw * kPi / 180.f);
-	gs_matrix_translate3f(0.f, -16.f + breathe + jump, 0.f);
+	gs_matrix_translate3f(0.f, -16.f + breathe + jump - 5.f * sp, 0.f);
 
 	auto box = [&](float ux, float uy, float w, float h, float d, float cx, float cy, float cz, float inf,
 		       bool mir) {
@@ -540,31 +576,40 @@ void draw_scene(Avatar *a)
 	gs_eparam_t *img_p = gs_effect_get_param_by_name(eff, "image");
 	gs_effect_set_texture(img_p, a->img.texture);
 	gs_effect_set_next_sampler(img_p, a->sampler);
-	while (gs_effect_loop(eff, "Draw")) {
-		for (int ov = 0; ov < 2; ov++) {
-			if (ov && !modern)
-				break;
+	auto parts = [&](int ov) {
+		{
 			float inf = ov ? 0.25f : 0.f;
 			float uo = ov ? 16.f : 0.f;
 
-			box(0, 16 + uo, 4, 12, 4, -2, 6, 0, inf, false);
+			gs_matrix_push();
+			gs_matrix_translate3f(-2.f, 12.f, 0.f);
+			gs_matrix_rotaa4f(0.f, 1.f, 0.f, -0.314f * sp);
+			gs_matrix_rotaa4f(1.f, 0.f, 0.f, -1.4137f * sp);
+			box(0, 16 + uo, 4, 12, 4, 0, -6, 0, inf, false);
+			gs_matrix_pop();
+
+			gs_matrix_push();
+			gs_matrix_translate3f(2.f, 12.f, 0.f);
+			gs_matrix_rotaa4f(0.f, 1.f, 0.f, 0.314f * sp);
+			gs_matrix_rotaa4f(1.f, 0.f, 0.f, -1.4137f * sp);
 			if (modern)
-				box(ov ? 0 : 16, 48, 4, 12, 4, 2, 6, 0, inf, false);
+				box(ov ? 0 : 16, 48, 4, 12, 4, 0, -6, 0, inf, false);
 			else
-				box(0, 16, 4, 12, 4, 2, 6, 0, inf, true);
+				box(0, 16, 4, 12, 4, 0, -6, 0, inf, true);
+			gs_matrix_pop();
 
 			box(16, 16 + uo, 8, 12, 4, 0, 18, 0, inf, false);
 
 			gs_matrix_push();
 			gs_matrix_translate3f(-4.f - aw / 2.f, 24.f, 0.f);
-			gs_matrix_rotaa4f(1.f, 0.f, 0.f, -swing + idle_arm);
+			gs_matrix_rotaa4f(1.f, 0.f, 0.f, -swing + idle_arm - 0.628f * sp);
 			gs_matrix_rotaa4f(0.f, 0.f, 1.f, 0.03f);
 			box(40, 16 + uo, aw, 12, 4, 0, -6, 0, inf, false);
 			gs_matrix_pop();
 
 			gs_matrix_push();
 			gs_matrix_translate3f(4.f + aw / 2.f, 24.f, 0.f);
-			gs_matrix_rotaa4f(1.f, 0.f, 0.f, swing - idle_arm);
+			gs_matrix_rotaa4f(1.f, 0.f, 0.f, swing - idle_arm - 0.628f * sp);
 			gs_matrix_rotaa4f(0.f, 0.f, 1.f, -0.03f);
 			if (modern)
 				box(ov ? 48 : 32, 48, aw, 12, 4, 0, -6, 0, inf, false);
@@ -580,15 +625,19 @@ void draw_scene(Avatar *a)
 			box(ov ? 32 : 0, 0, 8, 8, 8, 0, 4, 0, ov ? 0.5f : 0.f, false);
 			gs_matrix_pop();
 		}
-	}
+	};
+
+	while (gs_effect_loop(eff, "Draw"))
+		parts(0);
 
 	gs_effect_t *solid = obs_get_base_effect(OBS_EFFECT_SOLID);
 	gs_eparam_t *cp = gs_effect_get_param_by_name(solid, "color");
-	vec4 tone, ecol, mcol, white;
+	vec4 tone, ecol, mcol, bcol, white;
 	vec4_set(&tone, a->tone[0], a->tone[1], a->tone[2], 1.f);
 	vec4_set(&white, 0.96f, 0.96f, 0.96f, 1.f);
 	ecol = color_from(a->eye_color);
 	mcol = color_from(a->mouth_color);
+	bcol = color_from(a->blink_color);
 
 	while (gs_effect_loop(solid, "Solid")) {
 		gs_matrix_push();
@@ -599,7 +648,7 @@ void draw_scene(Avatar *a)
 
 		int n = 0;
 		auto rect = [&](float c0, float r0, float c1, float r1, const vec4 &col) {
-			solid_rect(cp, col, -4.f + c0, 8.f - r0, -4.f + c1, 8.f - r1, 4.52f + 0.003f * n++);
+			solid_rect(cp, col, -4.f + c0, 8.f - r0, -4.f + c1, 8.f - r1, 4.02f + 0.002f * n++);
 		};
 
 		bool closed = a->blink_left > 0.f;
@@ -613,12 +662,12 @@ void draw_scene(Avatar *a)
 			auto er = [&](float x0, float y0, float x1, float y1, const vec4 &col) {
 				rect(ex + x0 * sx, ey + y0 * sy, ex + x1 * sx, ey + y1 * sy, col);
 			};
-			if (a->eye_type != 0 || closed)
-				rect(ex, ey, ex + ew, ey + eh, tone);
 			if (closed) {
-				er(0.f, 1.f, 2.f, 1.5f, ecol);
+				rect(ex, ey, ex + ew, ey + eh, bcol);
 				continue;
 			}
+			if (a->eye_type != 0)
+				rect(ex, ey, ex + ew, ey + eh, tone);
 			switch (a->eye_type) {
 			case 1:
 				er(0.5f, 0.f, 1.5f, 2.f, ecol);
@@ -654,12 +703,33 @@ void draw_scene(Avatar *a)
 
 		float mw = a->mouth_w;
 		float mx0 = 4.f - mw / 2.f;
-		float mc = (float)a->mouth_row + 0.25f;
-		float mh = 0.5f + open * (a->mouth_h - 0.5f);
-		float my0 = std::max(0.f, mc - mh * 0.5f);
-		float my1 = std::min(8.f, mc + mh * 0.5f);
+		float mbase = (float)a->mouth_row + a->mouth_offset;
+		float closed_h = 0.5f;
+
+		auto mouth_span = [&](float h, float &top, float &bot) {
+			switch (a->mouth_open_mode) {
+			case 0:
+				top = mbase;
+				bot = mbase + h;
+				break;
+			case 2:
+				top = mbase + closed_h - h;
+				bot = mbase + closed_h;
+				break;
+			default:
+				top = mbase + closed_h * 0.5f - h * 0.5f;
+				bot = mbase + closed_h * 0.5f + h * 0.5f;
+				break;
+			}
+			top = std::max(0.f, top);
+			bot = std::min(8.f, bot);
+		};
+
+		float mh = closed_h + open * (a->mouth_h - closed_h);
+		float mt, mb;
+		mouth_span(mh, mt, mb);
 		if (a->mouth_on && open > 0.1f)
-			rect(mx0, my0, mx0 + mw, my1, mcol);
+			rect(mx0, mt, mx0 + mw, mb, mcol);
 
 		if (a->guides) {
 			vec4 g1, g2;
@@ -669,11 +739,18 @@ void draw_scene(Avatar *a)
 				float ex = side == 0 ? (float)a->eye_inset : 8.f - (float)a->eye_inset - ew;
 				rect(ex, ey, ex + ew, ey + eh, g1);
 			}
-			float gy0 = std::max(0.f, mc - a->mouth_h * 0.5f);
-			float gy1 = std::min(8.f, mc + a->mouth_h * 0.5f);
-			rect(mx0, gy0, mx0 + mw, gy1, g2);
+			float gt, gb;
+			mouth_span(a->mouth_h, gt, gb);
+			rect(mx0, gt, mx0 + mw, gb, g2);
 		}
 		gs_matrix_pop();
+	}
+
+	if (modern) {
+		gs_effect_set_texture(img_p, a->img.texture);
+		gs_effect_set_next_sampler(img_p, a->sampler);
+		while (gs_effect_loop(eff, "Draw"))
+			parts(1);
 	}
 
 	gs_matrix_pop();
