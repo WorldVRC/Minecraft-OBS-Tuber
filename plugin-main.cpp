@@ -315,7 +315,7 @@ void sa_defaults(obs_data_t *s)
 	obs_data_set_default_int(s, "eye_w", 2);
 	obs_data_set_default_int(s, "eye_h", 2);
 	obs_data_set_default_bool(s, "guides", false);
-	obs_data_set_default_double(s, "mouth_h", 2.0);
+	obs_data_set_default_double(s, "mouth_h", 1.0);
 	obs_data_set_default_bool(s, "blink_on", true);
 	obs_data_set_default_double(s, "blink_min", 2.0);
 	obs_data_set_default_double(s, "blink_max", 6.0);
@@ -323,7 +323,7 @@ void sa_defaults(obs_data_t *s)
 	obs_data_set_default_double(s, "double_chance", 15.0);
 	obs_data_set_default_bool(s, "mouth_on", true);
 	obs_data_set_default_double(s, "mouth_w", 4.0);
-	obs_data_set_default_int(s, "mouth_row", 6);
+	obs_data_set_default_int(s, "mouth_row", 7);
 	obs_data_set_default_int(s, "mouth_color", 0xFF101028);
 	obs_data_set_default_double(s, "sway", 1.0);
 	obs_data_set_default_double(s, "bounce", 1.0);
@@ -388,8 +388,8 @@ obs_properties_t *sa_props(void *)
 	obs_properties_t *mouth = obs_properties_create();
 	obs_properties_add_bool(mouth, "mouth_on", "Open mouth when talking");
 	obs_properties_add_float_slider(mouth, "mouth_w", "Mouth width", 1.0, 6.0, 0.5);
-	obs_properties_add_int_slider(mouth, "mouth_row", "Mouth row", 4, 7, 1);
-	obs_properties_add_float_slider(mouth, "mouth_h", "Mouth max height", 1.0, 3.0, 0.25);
+	obs_properties_add_int_slider(mouth, "mouth_row", "Vertical position (higher = lower)", 4, 7, 1);
+	obs_properties_add_float_slider(mouth, "mouth_h", "Maximum opening height", 1.0, 3.0, 0.25);
 	obs_properties_add_color(mouth, "mouth_color", "Mouth color");
 	obs_properties_add_group(p, "mouth_group", "Mouth", OBS_GROUP_NORMAL, mouth);
 
@@ -689,28 +689,18 @@ void draw_scene(Avatar *a)
 			}
 		}
 
-        float mw = a->mouth_w;
-float mx0 = 4.f - mw / 2.f;
-
-float mr0 = (float)a->mouth_row;
-float mr1 = mr0;
-
-		float mw = a->mouth_w;
+		float mw = std::clamp(a->mouth_w, 1.f, 6.f);
 		float mx0 = 4.f - mw / 2.f;
 
-		// Mouth position. Higher row values move it toward the chin.
-		float mr0 = (float)a->mouth_row;
-
-		// Maximum mouth height, limited to the bottom of the face.
-		float guide_mr1 = std::min(mr0 + a->mouth_h, 8.f);
-
-		// Current animated mouth height.
+		float mr0 = std::clamp((float)a->mouth_row, 4.f, 7.f);
+		float available_height = 8.f - mr0;
+		float max_mouth_height = std::clamp(a->mouth_h, 1.f, 3.f);
+		float guide_mr1 = mr0 + std::min(max_mouth_height, available_height);
 		float mr1 = mr0;
 
 		if (a->mouth_on && open > 0.1f) {
-			float mouth_height = 0.5f + open * (a->mouth_h - 0.5f);
-			mr1 = std::min(mr0 + mouth_height, 8.f);
-
+			float mouth_height = 0.5f + open * (max_mouth_height - 0.5f);
+			mr1 = mr0 + std::min(mouth_height, available_height);
 			rect(mx0, mr0, mx0 + mw, mr1, mcol);
 		}
 
