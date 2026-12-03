@@ -1,0 +1,45 @@
+name: Build Windows plugin
+on:
+  push:
+  workflow_dispatch:
+jobs:
+  windows-build:
+    runs-on: windows-2022
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Check out this repo
+        uses: actions/checkout@v4
+        with:
+          path: mine
+
+      - name: Get the OBS plugin template
+        run: git clone --depth 1 https://github.com/obsproject/obs-plugintemplate.git tpl
+
+      - name: Drop in the skin avatar source
+        working-directory: tpl
+        run: |
+          if (-not (Test-Path ../mine/plugin-main.cpp)) { throw "plugin-main.cpp must be in the root of your repo" }
+          Remove-Item src/plugin-main.c
+          Copy-Item ../mine/plugin-main.cpp src/plugin-main.cpp
+          (Get-Content CMakeLists.txt -Raw) -replace 'src/plugin-main\.c\b', 'src/plugin-main.cpp' | Set-Content CMakeLists.txt
+          $j = Get-Content buildspec.json -Raw | ConvertFrom-Json
+          $j.name = 'skin-avatar'
+          $j.displayName = 'Minecraft Skin Avatar'
+          $j.version = '0.1.0'
+          $j | ConvertTo-Json -Depth 10 | Set-Content buildspec.json
+
+      - name: Build
+        working-directory: tpl
+        run: ./.github/scripts/Build-Windows.ps1 -Target x64 -Configuration RelWithDebInfo
+
+      - name: Package
+        working-directory: tpl
+        run: ./.github/scripts/Package-Windows.ps1 -Target x64 -Configuration RelWithDebInfo
+
+      - name: Upload
+        uses: actions/upload-artifact@v4
+        with:
+          name: skin-avatar-windows-x64
+          path: tpl/release/*.zip
