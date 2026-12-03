@@ -388,8 +388,8 @@ obs_properties_t *sa_props(void *)
 	obs_properties_t *mouth = obs_properties_create();
 	obs_properties_add_bool(mouth, "mouth_on", "Open mouth when talking");
 	obs_properties_add_float_slider(mouth, "mouth_w", "Mouth width", 1.0, 6.0, 0.5);
-	obs_properties_add_int_slider(mouth, "mouth_row", "Vertical position (higher = lower)", 4, 7, 1);
-	obs_properties_add_float_slider(mouth, "mouth_h", "Maximum opening height", 1.0, 3.0, 0.25);
+	obs_properties_add_int_slider(mouth, "mouth_row", "Mouth row", 4, 7, 1);
+	obs_properties_add_float_slider(mouth, "mouth_h", "Mouth max height", 1.0, 3.0, 0.25);
 	obs_properties_add_color(mouth, "mouth_color", "Mouth color");
 	obs_properties_add_group(p, "mouth_group", "Mouth", OBS_GROUP_NORMAL, mouth);
 
@@ -581,7 +581,7 @@ void draw_scene(Avatar *a)
 			gs_matrix_rotaa4f(0.f, 1.f, 0.f, 0.314f * sp);
 			gs_matrix_rotaa4f(1.f, 0.f, 0.f, -1.4137f * sp);
 			if (modern)
-				box((float)(ov ? 0 : 16), 48.f, 4.f, 12.f, 4.f, 0.f, -6.f, 0.f, inf, false);
+				box(ov ? 0 : 16, 48, 4, 12, 4, 0, -6, 0, inf, false);
 			else
 				box(0, 16, 4, 12, 4, 0, -6, 0, inf, true);
 			gs_matrix_pop();
@@ -600,7 +600,7 @@ void draw_scene(Avatar *a)
 			gs_matrix_rotaa4f(1.f, 0.f, 0.f, swing - idle_arm - 0.628f * sp);
 			gs_matrix_rotaa4f(0.f, 0.f, 1.f, -0.03f);
 			if (modern)
-				box((float)(ov ? 48 : 32), 48.f, aw, 12.f, 4.f, 0.f, -6.f, 0.f, inf, false);
+				box(ov ? 48 : 32, 48, aw, 12, 4, 0, -6, 0, inf, false);
 			else
 				box(40, 16, aw, 12, 4, 0, -6, 0, inf, true);
 			gs_matrix_pop();
@@ -610,7 +610,7 @@ void draw_scene(Avatar *a)
 			gs_matrix_rotaa4f(0.f, 1.f, 0.f, head_yaw);
 			gs_matrix_rotaa4f(1.f, 0.f, 0.f, head_pitch);
 			gs_matrix_rotaa4f(0.f, 0.f, 1.f, head_roll);
-			box((float)(ov ? 32 : 0), 0.f, 8.f, 8.f, 8.f, 0.f, 4.f, 0.f, ov ? 0.5f : 0.f, false);
+			box(ov ? 32 : 0, 0, 8, 8, 8, 0, 4, 0, ov ? 0.5f : 0.f, false);
 			gs_matrix_pop();
 		}
 	};
@@ -689,19 +689,19 @@ void draw_scene(Avatar *a)
 			}
 		}
 
-		float mw = std::clamp(a->mouth_w, 1.f, 6.f);
+		float mw = a->mouth_w;
 		float mx0 = 4.f - mw / 2.f;
 
-		float mouth_bottom = std::clamp((float)a->mouth_row, 4.f, 7.f);
-		float max_mouth_height = std::clamp(a->mouth_h, 1.f, 3.f);
-		float guide_mouth_top = std::max(0.f, mouth_bottom - max_mouth_height);
+		// Higher row values move the mouth one pixel lower per step.
+		float mr0 = std::clamp((float)a->mouth_row, 4.f, 7.f);
+		float max_mouth_height = std::min(std::clamp(a->mouth_h, 1.f, 3.f), 8.f - mr0);
+		float guide_mr1 = std::min(mr0 + max_mouth_height, 8.f);
 
 		if (a->mouth_on && open > 0.1f) {
 			float mouth_height = 0.5f + open * (max_mouth_height - 0.5f);
-			float mouth_top = std::max(0.f, mouth_bottom - mouth_height);
-			rect(mx0, mouth_top, mx0 + mw, mouth_bottom, mcol);
+			float mr1 = std::min(mr0 + mouth_height, 8.f);
+			rect(mx0, mr0, mx0 + mw, mr1, mcol);
 		}
-
 		if (a->guides) {
 			vec4 g1, g2;
 			vec4_set(&g1, 1.f, 0.f, 1.f, 0.55f);
@@ -716,7 +716,7 @@ void draw_scene(Avatar *a)
 			}
 
 			// Shows the maximum mouth area, even when closed.
-			rect(mx0, guide_mouth_top, mx0 + mw, mouth_bottom, g2);
+			rect(mx0, mr0, mx0 + mw, guide_mr1, g2);
 		}
 
     if (modern) {
@@ -726,10 +726,11 @@ void draw_scene(Avatar *a)
             parts(1);
     }
 
-        gs_matrix_pop();
-    }
+		gs_matrix_pop();
+	}
 
-    gs_projection_pop();
+	gs_matrix_pop();
+	gs_projection_pop();
 } // Closes draw_scene()
 
 void sa_render(void *data, gs_effect_t *)
