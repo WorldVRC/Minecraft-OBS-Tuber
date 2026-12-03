@@ -59,7 +59,7 @@ struct Avatar {
 	int eye_w = 2;
 	int eye_h = 2;
 	bool guides = false;
-	float mouth_h = 1.5f;
+	float mouth_h = 2.f;
 	uint32_t eye_color = 0xFF181818;
 	uint32_t blink_color = 0xFF181818;
 	bool sitting = false;
@@ -315,7 +315,7 @@ void sa_defaults(obs_data_t *s)
 	obs_data_set_default_int(s, "eye_w", 2);
 	obs_data_set_default_int(s, "eye_h", 2);
 	obs_data_set_default_bool(s, "guides", false);
-	obs_data_set_default_double(s, "mouth_h", 1.5);
+	obs_data_set_default_double(s, "mouth_h", 2.0);
 	obs_data_set_default_bool(s, "blink_on", true);
 	obs_data_set_default_double(s, "blink_min", 2.0);
 	obs_data_set_default_double(s, "blink_max", 6.0);
@@ -690,34 +690,46 @@ void draw_scene(Avatar *a)
 		}
 
         float mw = a->mouth_w;
-        float mx0 = 4.f - mw / 2.f;
-        float mr1 = (float)a->mouth_row;
-        float mr0 = mr1;
+float mx0 = 4.f - mw / 2.f;
 
-        if (a->mouth_on && open > 0.1f) {
-            float mouth_height = 0.5f + open * (a->mouth_h - 0.5f);
-            mr0 = std::max(0.f, mr1 - mouth_height);
-            rect(mx0, mr0, mx0 + mw, mr1, mcol);
-        }
+float mr0 = (float)a->mouth_row;
+float mr1 = mr0;
 
-        if (a->guides) {
-            vec4 g1, g2;
-            vec4_set(&g1, 1.f, 0.f, 1.f, 0.55f);
-            vec4_set(&g2, 0.f, 1.f, 1.f, 0.55f);
+		float mw = a->mouth_w;
+		float mx0 = 4.f - mw / 2.f;
 
-            for (int side = 0; side < 2; side++) {
-                float ex = side == 0
-                    ? (float)a->eye_inset
-                    : 8.f - (float)a->eye_inset - ew;
+		// Mouth position. Higher row values move it toward the chin.
+		float mr0 = (float)a->mouth_row;
 
-                rect(ex, ey, ex + ew, ey + eh, g1);
-            }
+		// Maximum mouth height, limited to the bottom of the face.
+		float guide_mr1 = std::min(mr0 + a->mouth_h, 8.f);
 
-            rect(mx0, mr0, mx0 + mw, mr1, g2);
-        }
+		// Current animated mouth height.
+		float mr1 = mr0;
 
-        gs_matrix_pop();
-    } // Closes the solid effect loop
+		if (a->mouth_on && open > 0.1f) {
+			float mouth_height = 0.5f + open * (a->mouth_h - 0.5f);
+			mr1 = std::min(mr0 + mouth_height, 8.f);
+
+			rect(mx0, mr0, mx0 + mw, mr1, mcol);
+		}
+
+		if (a->guides) {
+			vec4 g1, g2;
+			vec4_set(&g1, 1.f, 0.f, 1.f, 0.55f);
+			vec4_set(&g2, 0.f, 1.f, 1.f, 0.55f);
+
+			for (int side = 0; side < 2; side++) {
+				float ex = side == 0
+					? (float)a->eye_inset
+					: 8.f - (float)a->eye_inset - ew;
+
+				rect(ex, ey, ex + ew, ey + eh, g1);
+			}
+
+			// Shows the maximum mouth area, even when closed.
+			rect(mx0, mr0, mx0 + mw, guide_mr1, g2);
+		}
 
     if (modern) {
         gs_effect_set_texture(img_p, a->img.texture);
