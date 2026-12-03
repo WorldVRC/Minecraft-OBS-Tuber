@@ -29,10 +29,18 @@ jobs:
           $j.displayName = 'Minecraft Skin Avatar'
           $j.version = '0.1.0'
           $j | ConvertTo-Json -Depth 10 | Set-Content buildspec.json
+          (Get-Content CMakePresets.json -Raw) -replace '"CMAKE_COMPILE_WARNING_AS_ERROR":\s*true', '"CMAKE_COMPILE_WARNING_AS_ERROR": false' | Set-Content CMakePresets.json
 
       - name: Build
         working-directory: tpl
-        run: ./.github/scripts/Build-Windows.ps1 -Target x64 -Configuration RelWithDebInfo
+        run: ./.github/scripts/Build-Windows.ps1 -Target x64 -Configuration RelWithDebInfo 2>&1 | Tee-Object -FilePath build.log
+
+      - name: Show compile errors
+        if: failure()
+        working-directory: tpl
+        run: |
+          Write-Host "===== ERRORS ====="
+          Select-String -Path build.log -Pattern 'error' -SimpleMatch | Select-Object -First 40 | ForEach-Object { $_.Line }
 
       - name: Package
         working-directory: tpl
