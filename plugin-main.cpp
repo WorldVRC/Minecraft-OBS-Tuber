@@ -50,7 +50,7 @@ struct Avatar {
 	float thr_db = -45.f;
 	float range_db = 20.f;
 	float cam_yaw = 20.f;
-	float cam_pitch = 8.f;
+	float cam_pitch = 15.f;
 	float cam_zoom = 1.f;
 	int arm_mode = 0;
 	int eye_type = 0;
@@ -297,7 +297,7 @@ void sa_defaults(obs_data_t *s)
 	obs_data_set_default_double(s, "threshold_db", -45.0);
 	obs_data_set_default_double(s, "range_db", 20.0);
 	obs_data_set_default_double(s, "cam_yaw", 20.0);
-	obs_data_set_default_double(s, "cam_pitch", 8.0);
+	obs_data_set_default_double(s, "cam_pitch", 15.0);
 	obs_data_set_default_double(s, "cam_zoom", 1.0);
 	obs_data_set_default_int(s, "arm_mode", 0);
 	obs_data_set_default_int(s, "eye_type", 0);
@@ -509,7 +509,7 @@ void draw_scene(Avatar *a)
 	float jump = std::fabs(std::sin(t * 13.f)) * open * 1.2f * a->bounce;
 	float breathe = std::sin(t * 2.f) * 0.2f;
 	float head_yaw = (std::sin(t * 0.7f) * 0.07f + std::sin(t * 1.9f) * 0.02f) * a->sway;
-	float head_pitch = -(std::sin(t * 1.1f) * 0.04f + open * 0.06f * std::sin(t * 9.f)) * a->sway;
+	float head_pitch = (std::sin(t * 1.1f) * 0.04f + open * 0.06f * std::sin(t * 9.f)) * a->sway;
 	float head_roll = std::sin(t * 0.5f) * 0.03f * a->sway;
 	float swing = std::sin(t * 8.f) * 0.18f * open * a->bounce;
 	float idle_arm = std::sin(t * 1.5f) * 0.03f;
@@ -522,7 +522,7 @@ void draw_scene(Avatar *a)
 	gs_matrix_push();
 	gs_matrix_identity();
 	gs_matrix_translate3f(0.f, 0.f, -dist);
-	gs_matrix_rotaa4f(1.f, 0.f, 0.f, -a->cam_pitch * kPi / 180.f);
+	gs_matrix_rotaa4f(1.f, 0.f, 0.f, a->cam_pitch * kPi / 180.f);
 	gs_matrix_rotaa4f(0.f, 1.f, 0.f, a->cam_yaw * kPi / 180.f);
 	gs_matrix_translate3f(0.f, -16.f + breathe + jump, 0.f);
 
@@ -590,7 +590,7 @@ void draw_scene(Avatar *a)
 	ecol = color_from(a->eye_color);
 	mcol = color_from(a->mouth_color);
 
-	while (gs_effect_loop(solid, "Draw")) {
+	while (gs_effect_loop(solid, "Solid")) {
 		gs_matrix_push();
 		gs_matrix_translate3f(0.f, 24.f, 0.f);
 		gs_matrix_rotaa4f(0.f, 1.f, 0.f, head_yaw);
