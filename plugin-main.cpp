@@ -1,9 +1,22 @@
 #include <obs-module.h>
+#include <obs-frontend-api.h>
 #include <graphics/graphics.h>
 #include <graphics/image-file.h>
 #include <graphics/vec4.h>
 #include <util/platform.h>
 #include <plugin-support.h>
+
+#include <QColor>
+#include <QColorDialog>
+#include <QComboBox>
+#include <QFont>
+#include <QGridLayout>
+#include <QGroupBox>
+#include <QHBoxLayout>
+#include <QLabel>
+#include <QPushButton>
+#include <QVBoxLayout>
+#include <QWidget>
 
 #include <algorithm>
 #include <atomic>
@@ -19,6 +32,7 @@ namespace {
 
 const float kPi = 3.14159265f;
 std::mt19937 g_rng{std::random_device{}()};
+constexpr const char *kSourceId = "skin_avatar";
 
 float rnd(float a, float b)
 {
@@ -30,17 +44,11 @@ float nz(float t, float s)
 	return (std::sin(t + s) + 0.6f * std::sin(t * 2.31f + s * 1.7f) + 0.3f * std::sin(t * 3.73f + s * 2.9f)) / 1.9f;
 }
 
-struct V3 {
-	float x, y, z;
-};
-
-struct TexInfo {
-	float w, h, k;
-};
+struct V3 { float x, y, z; };
+struct TexInfo { float w, h, k; };
 
 struct Spring {
-	float x = 0.f;
-	float v = 0.f;
+	float x = 0.f, v = 0.f;
 	void step(float target, float k, float d, float dt)
 	{
 		float a = k * (target - x) - d * v;
@@ -167,6 +175,7 @@ struct Avatar {
 	obs_hotkey_id hk_view = OBS_INVALID_HOTKEY_ID;
 };
 
+/* ---------- audio ---------- */
 void audio_cb(void *param, obs_source_t *, const struct audio_data *audio, bool muted)
 {
 	Avatar *a = static_cast<Avatar *>(param);
@@ -202,6 +211,7 @@ void attach_audio(Avatar *a)
 		obs_source_add_audio_capture_callback(a->audio_src, audio_cb, a);
 }
 
+/* ---------- skin ---------- */
 void load_skin(Avatar *a)
 {
 	obs_enter_graphics();
@@ -230,8 +240,7 @@ void load_skin(Avatar *a)
 		auto at = [&](float ux, float uy) -> const uint8_t * {
 			uint32_t x = (uint32_t)(ux * k);
 			uint32_t y = (uint32_t)(uy * k);
-			if (x >= w || y >= h)
-				x = y = 0;
+			if (x >= w || y >= h) x = y = 0;
 			return px + ((size_t)y * w + x) * 4;
 		};
 		const uint8_t *p = at(8.f, 13.f);
@@ -260,13 +269,10 @@ void parse_face_map(Avatar *a, const std::string &txt)
 	std::memset(a->fmap, 0, sizeof(a->fmap));
 	int r = 0, c = 0;
 	for (char ch : txt) {
-		if (ch == '\r')
-			continue;
+		if (ch == '\r') continue;
 		if (ch == '\n') {
-			r++;
-			c = 0;
-			if (r >= 8)
-				break;
+			r++; c = 0;
+			if (r >= 8) break;
 			continue;
 		}
 		if (c < 8)
@@ -288,6 +294,7 @@ vec4 color_from(uint32_t c)
 	return v;
 }
 
+/* ---------- geometry ---------- */
 void tri_vert(const V3 &p, float u, float v)
 {
 	gs_texcoord(u, v, 0);
@@ -314,8 +321,7 @@ void emit_box(const TexInfo &t, float ux, float uy, float w, float h, float d, V
 	auto face = [&](V3 a, V3 b, V3 cc, V3 dd, float px, float py, float pw, float ph) {
 		float u0 = px * t.k / t.w, u1 = (px + pw) * t.k / t.w;
 		float v0 = py * t.k / t.h, v1 = (py + ph) * t.k / t.h;
-		if (mirror)
-			std::swap(u0, u1);
+		if (mirror) std::swap(u0, u1);
 		emit_quad(a, b, cc, dd, u0, v0, u1, v1);
 	};
 
@@ -346,9 +352,8 @@ void solid_rect(gs_eparam_t *cp, const vec4 &col, float x0, float yt, float x1, 
 	gs_vertexbuffer_destroy(vb);
 }
 
-struct CubeBatch {
-	std::vector<float> v[4][3];
-};
+/* ---------- particles ---------- */
+struct CubeBatch { std::vector<float> v[4][3]; };
 
 void add_quad(CubeBatch &b, int ci, int shade, V3 p0, V3 p1, V3 p2, V3 p3)
 {
@@ -409,66 +414,39 @@ void fx_spawn(Avatar *a, Particle &p, bool initial)
 	p.x = rnd(-26.f, 26.f);
 	p.z = rnd(-16.f, 8.f);
 	switch (ty) {
-	case 1:
-		p.y = initial ? rnd(-4.f, 60.f) : 62.f;
-		p.vy = -rnd(55.f, 80.f);
-		break;
-	case 2:
-		p.y = initial ? rnd(-4.f, 60.f) : 62.f;
-		p.vy = -rnd(6.f, 11.f);
-		break;
+	case 1: p.y = initial ? rnd(-4.f, 60.f) : 62.f; p.vy = -rnd(55.f, 80.f); break;
+	case 2: p.y = initial ? rnd(-4.f, 60.f) : 62.f; p.vy = -rnd(6.f, 11.f); break;
 	case 3:
-	case 4:
-		p.y = initial ? rnd(-4.f, 60.f) : 62.f;
-		p.vy = -rnd(4.f, 8.f);
-		break;
+	case 4: p.y = initial ? rnd(-4.f, 60.f) : 62.f; p.vy = -rnd(4.f, 8.f); break;
 	case 5:
-		p.x = rnd(-16.f, 16.f);
-		p.z = rnd(-10.f, 8.f);
+		p.x = rnd(-16.f, 16.f); p.z = rnd(-10.f, 8.f);
 		p.y = initial ? rnd(-2.f, 40.f) : rnd(-2.f, 6.f);
 		p.vy = rnd(6.f, 14.f);
 		p.life = p.maxlife = rnd(2.5f, 5.f);
-		if (initial)
-			p.life *= rnd(0.1f, 1.f);
+		if (initial) p.life *= rnd(0.1f, 1.f);
 		break;
-	case 6:
-		p.x = rnd(-22.f, 22.f);
-		p.y = rnd(2.f, 44.f);
-		p.z = rnd(-14.f, 8.f);
-		break;
+	case 6: p.x = rnd(-22.f, 22.f); p.y = rnd(2.f, 44.f); p.z = rnd(-14.f, 8.f); break;
 	case 7:
-		p.x = rnd(-18.f, 18.f);
-		p.z = rnd(-10.f, 8.f);
+		p.x = rnd(-18.f, 18.f); p.z = rnd(-10.f, 8.f);
 		p.y = initial ? rnd(-2.f, 40.f) : rnd(-2.f, 4.f);
 		p.vy = rnd(3.f, 7.f);
 		p.life = p.maxlife = rnd(5.f, 9.f);
-		if (initial)
-			p.life *= rnd(0.1f, 1.f);
+		if (initial) p.life *= rnd(0.1f, 1.f);
 		break;
-	case 8:
-		p.y = initial ? rnd(-4.f, 60.f) : 62.f;
-		p.vy = -rnd(10.f, 18.f);
-		break;
+	case 8: p.y = initial ? rnd(-4.f, 60.f) : 62.f; p.vy = -rnd(10.f, 18.f); break;
 	case 9:
-		p.x = rnd(-12.f, 12.f);
-		p.y = rnd(10.f, 34.f);
-		p.z = rnd(0.f, 10.f);
+		p.x = rnd(-12.f, 12.f); p.y = rnd(10.f, 34.f); p.z = rnd(0.f, 10.f);
 		p.vy = rnd(4.f, 8.f);
 		p.life = p.maxlife = rnd(2.5f, 4.f);
-		if (initial)
-			p.life *= rnd(0.05f, 1.f);
+		if (initial) p.life *= rnd(0.05f, 1.f);
 		break;
 	case 10:
-		p.x = rnd(-14.f, 14.f);
-		p.y = rnd(4.f, 40.f);
-		p.z = rnd(-4.f, 10.f);
+		p.x = rnd(-14.f, 14.f); p.y = rnd(4.f, 40.f); p.z = rnd(-4.f, 10.f);
 		p.vy = rnd(0.5f, 2.f);
 		p.life = p.maxlife = rnd(1.2f, 2.6f);
-		if (initial)
-			p.life *= rnd(0.05f, 1.f);
+		if (initial) p.life *= rnd(0.05f, 1.f);
 		break;
-	default:
-		break;
+	default: break;
 	}
 }
 
@@ -479,41 +457,31 @@ void fx_update(Avatar *a, float dt)
 		a->fx_active = a->fx_type;
 		a->fx_active_count = want;
 		a->particles.assign((size_t)want, Particle{});
-		for (Particle &p : a->particles)
-			fx_spawn(a, p, true);
+		for (Particle &p : a->particles) fx_spawn(a, p, true);
 	}
 	float d = dt * a->fx_speed;
 	float w = a->fx_wind;
 	float t = a->t;
 	for (Particle &p : a->particles) {
 		switch (a->fx_type) {
-		case 1:
-			p.y += p.vy * d;
-			p.x += w * 20.f * d;
-			if (p.y < -4.f)
-				fx_spawn(a, p, false);
-			break;
+		case 1: p.y += p.vy * d; p.x += w * 20.f * d; if (p.y < -4.f) fx_spawn(a, p, false); break;
 		case 2:
 			p.y += p.vy * d;
 			p.x += (std::sin(t * 1.3f + p.seed) * 2.2f + w * 9.f) * d;
 			p.z += std::cos(t * 0.9f + p.seed) * 1.2f * d;
-			if (p.y < -4.f)
-				fx_spawn(a, p, false);
+			if (p.y < -4.f) fx_spawn(a, p, false);
 			break;
 		case 3:
 		case 4:
 			p.y += p.vy * d;
 			p.x += (std::sin(t * 2.f + p.seed) * 4.f + w * 11.f) * d;
 			p.z += std::cos(t * 1.6f + p.seed) * 2.f * d;
-			if (p.y < -4.f)
-				fx_spawn(a, p, false);
+			if (p.y < -4.f) fx_spawn(a, p, false);
 			break;
 		case 5:
-			p.life -= d;
-			p.y += p.vy * d;
+			p.life -= d; p.y += p.vy * d;
 			p.x += (std::sin(t * 3.f + p.seed) * 2.5f + w * 6.f) * d;
-			if (p.life <= 0.f)
-				fx_spawn(a, p, false);
+			if (p.life <= 0.f) fx_spawn(a, p, false);
 			break;
 		case 6:
 			p.x += (nz(t * 0.7f, p.seed) * 5.f + w * 3.f) * d;
@@ -523,39 +491,29 @@ void fx_update(Avatar *a, float dt)
 			p.z = std::clamp(p.z, -16.f, 9.f);
 			break;
 		case 7:
-			p.life -= d;
-			p.y += p.vy * d;
+			p.life -= d; p.y += p.vy * d;
 			p.x += (std::sin(t * 1.7f + p.seed) * 1.6f + w * 5.f) * d;
-			if (p.life <= 0.f)
-				fx_spawn(a, p, false);
+			if (p.life <= 0.f) fx_spawn(a, p, false);
 			break;
 		case 8:
 			p.y += p.vy * d;
 			p.x += (std::sin(t * 2.2f + p.seed) * 3.f + w * 10.f) * d;
 			p.z += std::cos(t * 1.8f + p.seed) * 2.f * d;
-			if (p.y < -4.f)
-				fx_spawn(a, p, false);
+			if (p.y < -4.f) fx_spawn(a, p, false);
 			break;
 		case 9:
-			p.life -= d;
-			p.y += p.vy * d;
+			p.life -= d; p.y += p.vy * d;
 			p.x += (std::sin(t * 2.f + p.seed) * 1.5f + w * 4.f) * d;
-			if (p.life <= 0.f)
-				fx_spawn(a, p, false);
+			if (p.life <= 0.f) fx_spawn(a, p, false);
 			break;
 		case 10:
-			p.life -= d;
-			p.y += p.vy * d;
-			if (p.life <= 0.f)
-				fx_spawn(a, p, false);
+			p.life -= d; p.y += p.vy * d;
+			if (p.life <= 0.f) fx_spawn(a, p, false);
 			break;
-		default:
-			break;
+		default: break;
 		}
-		if (p.x > 30.f)
-			p.x -= 60.f;
-		if (p.x < -30.f)
-			p.x += 60.f;
+		if (p.x > 30.f) p.x -= 60.f;
+		if (p.x < -30.f) p.x += 60.f;
 	}
 }
 
@@ -563,25 +521,18 @@ float fx_scale(const Avatar *a, const Particle &p)
 {
 	float f = p.maxlife > 1e8f ? 1.f : std::clamp(p.life / p.maxlife, 0.f, 1.f);
 	switch (a->fx_type) {
-	case 5:
-		return f;
-	case 6:
-		return 0.55f + 0.45f * std::sin(a->t * 2.6f + p.seed);
-	case 7:
-		return std::min(1.f, f * 10.f);
-	case 9:
-		return std::min(1.f, std::min((1.f - f) * 6.f, f * 4.f));
-	case 10:
-		return std::sin(kPi * (1.f - f)) * (0.65f + 0.35f * std::sin(a->t * 11.f + p.seed));
-	default:
-		return 1.f;
+	case 5: return f;
+	case 6: return 0.55f + 0.45f * std::sin(a->t * 2.6f + p.seed);
+	case 7: return std::min(1.f, f * 10.f);
+	case 9: return std::min(1.f, std::min((1.f - f) * 6.f, f * 4.f));
+	case 10: return std::sin(kPi * (1.f - f)) * (0.65f + 0.35f * std::sin(a->t * 11.f + p.seed));
+	default: return 1.f;
 	}
 }
 
 void fx_draw(Avatar *a, gs_eparam_t *cp)
 {
-	if (a->fx_type == 0 || a->particles.empty())
-		return;
+	if (a->fx_type == 0 || a->particles.empty()) return;
 	CubeBatch b;
 	vec4 pal[4];
 	int pn = fx_palette(a->fx_type, pal);
@@ -594,43 +545,31 @@ void fx_draw(Avatar *a, gs_eparam_t *cp)
 	for (const Particle &p : a->particles) {
 		int ci = p.ci % pn;
 		float s = fx_scale(a, p) * p.size * S;
-		if (s <= 0.02f)
-			continue;
+		if (s <= 0.02f) continue;
 		switch (a->fx_type) {
-		case 1:
-			add_cube(b, ci, p.x, p.y, p.z, 0.12f * S, 1.1f * S, 0.12f * S);
-			break;
-		case 2:
-			add_cube(b, ci, p.x, p.y, p.z, 0.35f * s, 0.35f * s, 0.35f * s);
-			break;
+		case 1: add_cube(b, ci, p.x, p.y, p.z, 0.12f * S, 1.1f * S, 0.12f * S); break;
+		case 2: add_cube(b, ci, p.x, p.y, p.z, 0.35f * s, 0.35f * s, 0.35f * s); break;
 		case 3:
-		case 4:
-			add_cube(b, ci, p.x, p.y, p.z, 0.55f * s, 0.1f * s, 0.4f * s);
-			break;
+		case 4: add_cube(b, ci, p.x, p.y, p.z, 0.55f * s, 0.1f * s, 0.4f * s); break;
 		case 5:
-		case 6:
-			add_cube(b, ci, p.x, p.y, p.z, 0.3f * s, 0.3f * s, 0.3f * s);
-			break;
+		case 6: add_cube(b, ci, p.x, p.y, p.z, 0.3f * s, 0.3f * s, 0.3f * s); break;
 		case 7:
 			for (const auto &o : ring)
-				add_cube(b, ci, p.x + o[0] * 0.55f * s, p.y + o[1] * 0.55f * s, p.z, 0.25f * s, 0.25f * s,
-					 0.25f * s);
+				add_cube(b, ci, p.x + o[0] * 0.55f * s, p.y + o[1] * 0.55f * s, p.z,
+					 0.25f * s, 0.25f * s, 0.25f * s);
 			break;
-		case 8:
-			add_cube(b, ci, p.x, p.y, p.z, 0.45f * s, 0.08f * s, 0.7f * s);
-			break;
+		case 8: add_cube(b, ci, p.x, p.y, p.z, 0.45f * s, 0.08f * s, 0.7f * s); break;
 		case 9:
 			for (const auto &o : heart)
-				add_cube(b, ci, p.x + o[0] * 0.5f * s, p.y + o[1] * 0.5f * s, p.z, 0.25f * s, 0.25f * s,
-					 0.25f * s);
+				add_cube(b, ci, p.x + o[0] * 0.5f * s, p.y + o[1] * 0.5f * s, p.z,
+					 0.25f * s, 0.25f * s, 0.25f * s);
 			break;
 		case 10:
 			for (const auto &o : plus)
-				add_cube(b, ci, p.x + o[0] * 0.45f * s, p.y + o[1] * 0.45f * s, p.z, 0.2f * s, 0.2f * s,
-					 0.2f * s);
+				add_cube(b, ci, p.x + o[0] * 0.45f * s, p.y + o[1] * 0.45f * s, p.z,
+					 0.2f * s, 0.2f * s, 0.2f * s);
 			break;
-		default:
-			break;
+		default: break;
 		}
 	}
 
@@ -638,8 +577,7 @@ void fx_draw(Avatar *a, gs_eparam_t *cp)
 	for (int ci = 0; ci < 4; ci++) {
 		for (int sh = 0; sh < 3; sh++) {
 			const std::vector<float> &v = b.v[ci][sh];
-			if (v.size() < 9)
-				continue;
+			if (v.size() < 9) continue;
 			vec4 col;
 			vec4_set(&col, pal[ci].x * shade[sh], pal[ci].y * shade[sh], pal[ci].z * shade[sh], 1.f);
 			gs_effect_set_vec4(cp, &col);
@@ -662,56 +600,15 @@ Pose pose_target(int idx, float t)
 	Pose p;
 	std::memset(&p, 0, sizeof(p));
 	switch (idx) {
-	case 1:
-		p.drop = 10.f;
-		p.legx = -1.4137f;
-		p.legy = 0.314f;
-		p.arx = p.alx = -0.628f;
-		break;
-	case 2:
-		p.arx = -2.9f;
-		p.arz = -0.25f + std::sin(t * 8.f) * 0.35f;
-		p.hr = -0.08f;
-		break;
-	case 3:
-		p.arx = p.alx = -2.8f;
-		p.arz = -0.3f;
-		p.alz = 0.3f;
-		p.lift = std::fabs(std::sin(t * 6.f)) * 2.f;
-		break;
-	case 4:
-		p.arz = -0.5f;
-		p.alz = 0.5f;
-		p.arx = p.alx = -0.15f;
-		p.hr = 0.1f;
-		p.lift = 0.4f;
-		break;
-	case 5:
-		p.arz = -0.62f;
-		p.alz = 0.62f;
-		break;
-	case 6:
-		p.arx = p.alx = -0.95f;
-		p.arz = 0.75f;
-		p.alz = -0.75f;
-		break;
-	case 7:
-		p.arx = -2.0f;
-		p.arz = 0.4f;
-		p.hp = 0.1f;
-		p.hr = -0.12f;
-		p.lean = 0.05f;
-		break;
-	case 8:
-		p.lean = 0.2f;
-		p.hp = 0.5f;
-		p.hr = 0.1f;
-		p.arx = p.alx = -0.2f;
-		break;
-	case 9:
-		p.lean = 0.25f;
-		p.hp = -0.12f;
-		break;
+	case 1: p.drop = 10.f; p.legx = -1.4137f; p.legy = 0.314f; p.arx = p.alx = -0.628f; break;
+	case 2: p.arx = -2.9f; p.arz = -0.25f + std::sin(t * 8.f) * 0.35f; p.hr = -0.08f; break;
+	case 3: p.arx = p.alx = -2.8f; p.arz = -0.3f; p.alz = 0.3f; p.lift = std::fabs(std::sin(t * 6.f)) * 2.f; break;
+	case 4: p.arz = -0.5f; p.alz = 0.5f; p.arx = p.alx = -0.15f; p.hr = 0.1f; p.lift = 0.4f; break;
+	case 5: p.arz = -0.62f; p.alz = 0.62f; break;
+	case 6: p.arx = p.alx = -0.95f; p.arz = 0.75f; p.alz = -0.75f; break;
+	case 7: p.arx = -2.0f; p.arz = 0.4f; p.hp = 0.1f; p.hr = -0.12f; p.lean = 0.05f; break;
+	case 8: p.lean = 0.2f; p.hp = 0.5f; p.hr = 0.1f; p.arx = p.alx = -0.2f; break;
+	case 9: p.lean = 0.25f; p.hp = -0.12f; break;
 	case 10: {
 		float h = std::fabs(std::sin(t * 5.5f));
 		p.lift = h * 3.f;
@@ -720,33 +617,21 @@ Pose pose_target(int idx, float t)
 		p.alz = 0.15f * h;
 		break;
 	}
-	case 11:
-		p.lift = 2.5f + std::sin(t * 2.f) * 0.8f;
-		p.legx = 0.15f;
-		p.arx = p.alx = -0.1f;
-		p.arz = -0.2f;
-		p.alz = 0.2f;
-		break;
-	default:
-		break;
+	case 11: p.lift = 2.5f + std::sin(t * 2.f) * 0.8f; p.legx = 0.15f; p.arx = p.alx = -0.1f;
+		 p.arz = -0.2f; p.alz = 0.2f; break;
+	default: break;
 	}
 	return p;
 }
 
-const char *sa_name(void *)
-{
-	return "Minecraft Skin Avatar (3D)";
-}
+/* ---------- OBS source ---------- */
+const char *sa_name(void *) { return "Minecraft Skin Avatar (3D)"; }
 
 void sa_update(void *data, obs_data_t *s)
 {
 	Avatar *a = static_cast<Avatar *>(data);
-
 	std::string path = obs_data_get_string(s, "skin_path");
-	if (path != a->skin_path || !a->img_loaded) {
-		a->skin_path = path;
-		load_skin(a);
-	}
+	if (path != a->skin_path || !a->img_loaded) { a->skin_path = path; load_skin(a); }
 
 	std::string audio = obs_data_get_string(s, "audio_source");
 	if (audio != a->audio_name || (!a->audio_src && !audio.empty())) {
@@ -766,7 +651,6 @@ void sa_update(void *data, obs_data_t *s)
 	a->pose = (int)obs_data_get_int(s, "pose");
 	a->expression = (int)obs_data_get_int(s, "expression");
 	a->sitting = obs_data_get_bool(s, "sitting");
-
 	a->face_mode = (int)obs_data_get_int(s, "face_mode");
 	parse_face_map(a, obs_data_get_string(s, "face_map"));
 	a->eye_type = (int)obs_data_get_int(s, "eye_type");
@@ -791,7 +675,6 @@ void sa_update(void *data, obs_data_t *s)
 	a->mouth_color = (uint32_t)obs_data_get_int(s, "mouth_color");
 	a->sway = (float)obs_data_get_double(s, "sway");
 	a->bounce = (float)obs_data_get_double(s, "bounce");
-
 	a->fx_type = (int)obs_data_get_int(s, "fx_type");
 	a->fx_density = (float)obs_data_get_double(s, "fx_density");
 	a->fx_speed = (float)obs_data_get_double(s, "fx_speed");
@@ -856,47 +739,37 @@ bool add_audio_sources(void *param, obs_source_t *src)
 obs_properties_t *sa_props(void *)
 {
 	obs_properties_t *p = obs_properties_create();
-
 	obs_properties_add_path(p, "skin_path", "Skin PNG", OBS_PATH_FILE, "PNG skin (*.png)", nullptr);
-
 	obs_property_t *l = obs_properties_add_list(p, "audio_source", "Audio source", OBS_COMBO_TYPE_LIST,
 						    OBS_COMBO_FORMAT_STRING);
 	obs_property_list_add_string(l, "(none)", "");
 	obs_enum_sources(add_audio_sources, l);
 	obs_properties_add_float_slider(p, "threshold_db", "Talk threshold (dB)", -80.0, 0.0, 1.0);
 	obs_properties_add_float_slider(p, "range_db", "Mouth range (dB)", 5.0, 50.0, 1.0);
-
 	obs_properties_add_int(p, "width", "Canvas width", 100, 4096, 1);
 	obs_properties_add_int(p, "height", "Canvas height", 100, 4096, 1);
-
 	obs_property_t *vp = obs_properties_add_list(p, "view_preset", "View", OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_INT);
 	const char *vnames[kViewCount] = {"Custom (use Turn slider)", "Front", "Three-quarter", "Side", "Back"};
-	for (int i = 0; i < kViewCount; i++)
-		obs_property_list_add_int(vp, vnames[i], i);
+	for (int i = 0; i < kViewCount; i++) obs_property_list_add_int(vp, vnames[i], i);
 	obs_properties_add_float_slider(p, "cam_yaw", "Turn (degrees)", -90.0, 90.0, 1.0);
 	obs_properties_add_float_slider(p, "cam_pitch", "Tilt (degrees)", -30.0, 60.0, 1.0);
 	obs_properties_add_float_slider(p, "cam_zoom", "Zoom", 0.3, 4.0, 0.05);
-
 	obs_property_t *arms = obs_properties_add_list(p, "arm_mode", "Arm width", OBS_COMBO_TYPE_LIST,
 						       OBS_COMBO_FORMAT_INT);
 	obs_property_list_add_int(arms, "Auto-detect", 0);
 	obs_property_list_add_int(arms, "Wide (Steve)", 1);
 	obs_property_list_add_int(arms, "Slim (Alex)", 2);
-
 	obs_properties_t *pg = obs_properties_create();
 	obs_property_t *po = obs_properties_add_list(pg, "pose", "Pose", OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_INT);
 	const char *pnames[kPoseCount] = {"Standing", "Sitting", "Wave", "Cheer", "Shrug", "Hands on hips",
 					  "Arms crossed", "Thinking", "Dozing", "Lean forward", "Hop", "Float"};
-	for (int i = 0; i < kPoseCount; i++)
-		obs_property_list_add_int(po, pnames[i], i);
+	for (int i = 0; i < kPoseCount; i++) obs_property_list_add_int(po, pnames[i], i);
 	obs_properties_add_bool(pg, "sitting", "Sitting (overrides pose)");
 	obs_property_t *ex = obs_properties_add_list(pg, "expression", "Expression", OBS_COMBO_TYPE_LIST,
 						     OBS_COMBO_FORMAT_INT);
 	const char *enames[kExprCount] = {"None", "Blush", "Sweat drop", "Tears", "Anger mark", "Gloom", "Tired", "Wink"};
-	for (int i = 0; i < kExprCount; i++)
-		obs_property_list_add_int(ex, enames[i], i);
+	for (int i = 0; i < kExprCount; i++) obs_property_list_add_int(ex, enames[i], i);
 	obs_properties_add_group(p, "pose_group", "Pose and expression", OBS_GROUP_NORMAL, pg);
-
 	obs_properties_t *eyes = obs_properties_create();
 	obs_property_t *fm = obs_properties_add_list(eyes, "face_mode", "Face mode", OBS_COMBO_TYPE_LIST,
 						     OBS_COMBO_FORMAT_INT);
@@ -909,15 +782,13 @@ obs_properties_t *sa_props(void *)
 	obs_property_t *et = obs_properties_add_list(eyes, "eye_type", "Eye type (simple mode)", OBS_COMBO_TYPE_LIST,
 						     OBS_COMBO_FORMAT_INT);
 	const char *names[kEyeTypeCount] = {"Skin default", "Dots", "Wide", "Happy", "Sleepy", "X", "Line"};
-	for (int i = 0; i < kEyeTypeCount; i++)
-		obs_property_list_add_int(et, names[i], i);
+	for (int i = 0; i < kEyeTypeCount; i++) obs_property_list_add_int(et, names[i], i);
 	obs_properties_add_color(eyes, "eye_color", "Eye color");
 	obs_properties_add_int_slider(eyes, "eye_row", "Eye row (simple mode)", 2, 6, 1);
 	obs_properties_add_int_slider(eyes, "eye_inset", "Eye inset (simple mode)", 0, 3, 1);
 	obs_properties_add_int_slider(eyes, "eye_w", "Eye width (simple mode)", 1, 3, 1);
 	obs_properties_add_int_slider(eyes, "eye_h", "Eye height (simple mode)", 1, 3, 1);
 	obs_properties_add_group(p, "eyes_group", "Eyes", OBS_GROUP_NORMAL, eyes);
-
 	obs_properties_t *blink = obs_properties_create();
 	obs_properties_add_bool(blink, "blink_on", "Auto blink");
 	obs_properties_add_color(blink, "blink_color", "Blink color");
@@ -926,7 +797,6 @@ obs_properties_t *sa_props(void *)
 	obs_properties_add_float_slider(blink, "blink_ms", "Blink length (ms)", 40.0, 500.0, 5.0);
 	obs_properties_add_float_slider(blink, "double_chance", "Double blink chance (%)", 0.0, 100.0, 1.0);
 	obs_properties_add_group(p, "blink_group", "Blinking", OBS_GROUP_NORMAL, blink);
-
 	obs_properties_t *mouth = obs_properties_create();
 	obs_properties_add_bool(mouth, "mouth_on", "Open mouth when talking");
 	obs_properties_add_float_slider(mouth, "mouth_w", "Mouth width (simple mode)", 1.0, 6.0, 0.5);
@@ -940,21 +810,17 @@ obs_properties_t *sa_props(void *)
 	obs_properties_add_float_slider(mouth, "mouth_h", "Mouth max height (simple mode)", 1.0, 3.0, 0.25);
 	obs_properties_add_color(mouth, "mouth_color", "Mouth color");
 	obs_properties_add_group(p, "mouth_group", "Mouth", OBS_GROUP_NORMAL, mouth);
-
 	obs_properties_add_bool(p, "guides", "Show alignment guides");
-
 	obs_properties_t *fx = obs_properties_create();
 	obs_property_t *ft = obs_properties_add_list(fx, "fx_type", "Effect", OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_INT);
 	const char *fnames[kFxCount] = {"None", "Rain", "Snow", "Sakura petals", "Autumn leaves", "Embers",
 					"Fireflies", "Bubbles", "Confetti", "Hearts", "Sparkles"};
-	for (int i = 0; i < kFxCount; i++)
-		obs_property_list_add_int(ft, fnames[i], i);
+	for (int i = 0; i < kFxCount; i++) obs_property_list_add_int(ft, fnames[i], i);
 	obs_properties_add_float_slider(fx, "fx_density", "Amount", 0.1, 2.5, 0.05);
 	obs_properties_add_float_slider(fx, "fx_speed", "Speed", 0.2, 3.0, 0.05);
 	obs_properties_add_float_slider(fx, "fx_size", "Size", 0.4, 3.0, 0.05);
 	obs_properties_add_float_slider(fx, "fx_wind", "Wind", -2.0, 2.0, 0.05);
 	obs_properties_add_group(p, "fx_group", "Particles", OBS_GROUP_NORMAL, fx);
-
 	obs_properties_add_float_slider(p, "sway", "Head sway and idle motion", 0.0, 3.0, 0.05);
 	obs_properties_add_float_slider(p, "bounce", "Talk reaction", 0.0, 3.0, 0.05);
 	return p;
@@ -970,46 +836,32 @@ void cycle_setting(Avatar *a, const char *key, int &field, int count)
 
 void hk_blink(void *data, obs_hotkey_id, obs_hotkey_t *, bool pressed)
 {
-	if (pressed)
-		start_blink(static_cast<Avatar *>(data), false);
+	if (pressed) start_blink(static_cast<Avatar *>(data), false);
 }
 
 void hk_eyes(void *data, obs_hotkey_id, obs_hotkey_t *, bool pressed)
 {
-	if (pressed) {
-		Avatar *a = static_cast<Avatar *>(data);
-		cycle_setting(a, "eye_type", a->eye_type, kEyeTypeCount);
-	}
+	if (pressed) { Avatar *a = static_cast<Avatar *>(data); cycle_setting(a, "eye_type", a->eye_type, kEyeTypeCount); }
 }
 
 void hk_pose(void *data, obs_hotkey_id, obs_hotkey_t *, bool pressed)
 {
-	if (pressed) {
-		Avatar *a = static_cast<Avatar *>(data);
-		cycle_setting(a, "pose", a->pose, kPoseCount);
-	}
+	if (pressed) { Avatar *a = static_cast<Avatar *>(data); cycle_setting(a, "pose", a->pose, kPoseCount); }
 }
 
 void hk_expr(void *data, obs_hotkey_id, obs_hotkey_t *, bool pressed)
 {
-	if (pressed) {
-		Avatar *a = static_cast<Avatar *>(data);
-		cycle_setting(a, "expression", a->expression, kExprCount);
-	}
+	if (pressed) { Avatar *a = static_cast<Avatar *>(data); cycle_setting(a, "expression", a->expression, kExprCount); }
 }
 
 void hk_view(void *data, obs_hotkey_id, obs_hotkey_t *, bool pressed)
 {
-	if (pressed) {
-		Avatar *a = static_cast<Avatar *>(data);
-		cycle_setting(a, "view_preset", a->view_preset, kViewCount);
-	}
+	if (pressed) { Avatar *a = static_cast<Avatar *>(data); cycle_setting(a, "view_preset", a->view_preset, kViewCount); }
 }
 
 void hk_sit(void *data, obs_hotkey_id, obs_hotkey_t *, bool pressed)
 {
-	if (!pressed)
-		return;
+	if (!pressed) return;
 	Avatar *a = static_cast<Avatar *>(data);
 	a->sitting = !a->sitting;
 	obs_data_t *st = obs_source_get_settings(a->self);
@@ -1053,25 +905,15 @@ void sa_destroy(void *data)
 	Avatar *a = static_cast<Avatar *>(data);
 	detach_audio(a);
 	obs_enter_graphics();
-	if (a->img_loaded)
-		gs_image_file_free(&a->img);
-	if (a->render)
-		gs_texrender_destroy(a->render);
-	if (a->sampler)
-		gs_samplerstate_destroy(a->sampler);
+	if (a->img_loaded) gs_image_file_free(&a->img);
+	if (a->render) gs_texrender_destroy(a->render);
+	if (a->sampler) gs_samplerstate_destroy(a->sampler);
 	obs_leave_graphics();
 	delete a;
 }
 
-uint32_t sa_width(void *data)
-{
-	return static_cast<Avatar *>(data)->width;
-}
-
-uint32_t sa_height(void *data)
-{
-	return static_cast<Avatar *>(data)->height;
-}
+uint32_t sa_width(void *data) { return static_cast<Avatar *>(data)->width; }
+uint32_t sa_height(void *data) { return static_cast<Avatar *>(data)->height; }
 
 void sa_tick(void *data, float dt)
 {
@@ -1082,16 +924,12 @@ void sa_tick(void *data, float dt)
 
 	if (!a->audio_src && !a->audio_name.empty()) {
 		a->retry -= dt;
-		if (a->retry <= 0.f) {
-			a->retry = 1.f;
-			attach_audio(a);
-		}
+		if (a->retry <= 0.f) { a->retry = 1.f; attach_audio(a); }
 	}
 
 	float level = a->rms.load();
 	uint64_t age = os_gettime_ns() - a->rms_time.load();
-	if (age > 150000000ULL)
-		level = 0.f;
+	if (age > 150000000ULL) level = 0.f;
 	float db = 20.f * std::log10(level + 1e-9f);
 	float target = std::clamp((db - a->thr_db) / std::max(1.f, a->range_db), 0.f, 1.f);
 	float rate = target > a->open ? 28.f : 12.f;
@@ -1099,29 +937,21 @@ void sa_tick(void *data, float dt)
 
 	if (a->blink_on) {
 		a->next_blink -= dt;
-		if (a->next_blink <= 0.f) {
-			start_blink(a, true);
-			a->next_blink = rnd(a->blink_min, a->blink_max);
-		}
+		if (a->next_blink <= 0.f) { start_blink(a, true); a->next_blink = rnd(a->blink_min, a->blink_max); }
 	}
 	if (a->blink_left > 0.f) {
 		a->blink_left -= dt;
-		if (a->blink_left <= 0.f && a->double_pending) {
-			a->double_pending = false;
-			a->double_gap = 0.1f;
-		}
+		if (a->blink_left <= 0.f && a->double_pending) { a->double_pending = false; a->double_gap = 0.1f; }
 	} else if (a->double_gap > 0.f) {
 		a->double_gap -= dt;
-		if (a->double_gap <= 0.f)
-			a->blink_left = a->blink_ms / 1000.f;
+		if (a->double_gap <= 0.f) a->blink_left = a->blink_ms / 1000.f;
 	}
 
 	Pose tg = pose_target(a->sitting ? 1 : a->pose, t);
 	float kk = 1.f - std::exp(-dt * 7.f);
 	float *c = reinterpret_cast<float *>(&a->cur);
 	const float *g = reinterpret_cast<const float *>(&tg);
-	for (size_t i = 0; i < sizeof(Pose) / sizeof(float); i++)
-		c[i] += (g[i] - c[i]) * kk;
+	for (size_t i = 0; i < sizeof(Pose) / sizeof(float); i++) c[i] += (g[i] - c[i]) * kk;
 
 	a->talk += (a->open - a->talk) * std::min(1.f, dt * 2.5f);
 	float onset = a->open - a->prev_open;
@@ -1130,10 +960,8 @@ void sa_tick(void *data, float dt)
 		float o = std::min(onset, 0.5f);
 		a->bob.v += o * 60.f * a->bounce;
 		a->nod.v += o * 3.f * a->bounce;
-		if (rnd(0.f, 1.f) < 0.5f)
-			a->armR.v -= o * 6.f * a->bounce;
-		else
-			a->armL.v -= o * 6.f * a->bounce;
+		if (rnd(0.f, 1.f) < 0.5f) a->armR.v -= o * 6.f * a->bounce;
+		else a->armL.v -= o * 6.f * a->bounce;
 	}
 	a->bob.step(0.f, 110.f, 8.5f, dt);
 	a->nod.step(0.f, 80.f, 7.f, dt);
@@ -1145,8 +973,7 @@ void sa_tick(void *data, float dt)
 		a->next_look = rnd(1.5f, 4.f);
 		float r = rnd(0.f, 1.f);
 		if (r < 0.45f) {
-			a->gaze_x = 0;
-			a->gaze_y = 0;
+			a->gaze_x = 0; a->gaze_y = 0;
 			a->look_yaw = rnd(-0.06f, 0.06f) * a->sway;
 			a->look_pitch = rnd(-0.03f, 0.04f) * a->sway;
 			a->look_roll = rnd(-0.04f, 0.04f) * a->sway;
@@ -1164,10 +991,8 @@ void sa_tick(void *data, float dt)
 	a->sway_x = nz(t * 0.3f, 11.f) * 0.3f * a->sway;
 	a->sway_roll = nz(t * 0.27f, 5.f) * 0.02f * a->sway;
 
-	if (a->open > 0.75f)
-		a->brow_up = true;
-	else if (a->open < 0.45f)
-		a->brow_up = false;
+	if (a->open > 0.75f) a->brow_up = true;
+	else if (a->open < 0.45f) a->brow_up = false;
 
 	static const float view_yaw[kViewCount] = {0.f, 0.f, 28.f, 90.f, 180.f};
 	float ty = a->view_preset == 0 ? a->cam_yaw : view_yaw[a->view_preset];
@@ -1176,10 +1001,7 @@ void sa_tick(void *data, float dt)
 	fx_update(a, dt);
 }
 
-struct Box {
-	float c0 = 99.f, r0 = 99.f, c1 = -99.f, r1 = -99.f;
-	bool ok = false;
-};
+struct Box { float c0 = 99.f, r0 = 99.f, c1 = -99.f, r1 = -99.f; bool ok = false; };
 
 void draw_scene(Avatar *a)
 {
@@ -1234,8 +1056,7 @@ void draw_scene(Avatar *a)
 		gs_matrix_rotaa4f(0.f, 0.f, 1.f, head_roll);
 	};
 
-	auto box = [&](float ux, float uy, float w, float h, float d, float cx, float cy, float cz, float inf,
-		       bool mir) {
+	auto box = [&](float ux, float uy, float w, float h, float d, float cx, float cy, float cz, float inf, bool mir) {
 		gs_render_start(true);
 		emit_box(ti, ux, uy, w, h, d, {cx, cy, cz}, inf, mir);
 		gs_vertbuffer_t *vb = gs_render_save();
@@ -1252,7 +1073,6 @@ void draw_scene(Avatar *a)
 	auto parts = [&](int ov) {
 		float inf = ov ? 0.25f : 0.f;
 		float uo = ov ? 16.f : 0.f;
-
 		root_in();
 
 		gs_matrix_push();
@@ -1266,14 +1086,11 @@ void draw_scene(Avatar *a)
 		gs_matrix_translate3f(2.f, 12.f, 0.f);
 		gs_matrix_rotaa4f(0.f, 1.f, 0.f, P.legy);
 		gs_matrix_rotaa4f(1.f, 0.f, 0.f, P.legx);
-		if (modern)
-			box(ov ? 0 : 16, 48, 4, 12, 4, 0, -6, 0, inf, false);
-		else
-			box(0, 16, 4, 12, 4, 0, -6, 0, inf, true);
+		if (modern) box(ov ? 0 : 16, 48, 4, 12, 4, 0, -6, 0, inf, false);
+		else box(0, 16, 4, 12, 4, 0, -6, 0, inf, true);
 		gs_matrix_pop();
 
 		upper_in();
-
 		box(16, 16 + uo, 8, 12, 4, 0, 18, 0, inf, false);
 
 		gs_matrix_push();
@@ -1287,10 +1104,8 @@ void draw_scene(Avatar *a)
 		gs_matrix_translate3f(4.f + aw / 2.f, 24.f, 0.f);
 		gs_matrix_rotaa4f(1.f, 0.f, 0.f, larm);
 		gs_matrix_rotaa4f(0.f, 0.f, 1.f, P.alz - 0.03f);
-		if (modern)
-			box(ov ? 48 : 32, 48, aw, 12, 4, 0, -6, 0, inf, false);
-		else
-			box(40, 16, aw, 12, 4, 0, -6, 0, inf, true);
+		if (modern) box(ov ? 48 : 32, 48, aw, 12, 4, 0, -6, 0, inf, false);
+		else box(40, 16, aw, 12, 4, 0, -6, 0, inf, true);
 		gs_matrix_pop();
 
 		head_in();
@@ -1301,8 +1116,7 @@ void draw_scene(Avatar *a)
 		gs_matrix_pop();
 	};
 
-	while (gs_effect_loop(eff, "Draw"))
-		parts(0);
+	while (gs_effect_loop(eff, "Draw")) parts(0);
 
 	gs_effect_t *solid = obs_get_base_effect(OBS_EFFECT_SOLID);
 	gs_eparam_t *cp = gs_effect_get_param_by_name(solid, "color");
@@ -1354,26 +1168,21 @@ void draw_scene(Avatar *a)
 					}
 				}
 			}
-
 			for (int side = 0; side < 2; side++) {
 				int fe = side == 0 ? 1 : 2;
 				int fp = side == 0 ? 7 : 8;
 				if (cl[side]) {
 					for (int r = 0; r < 8; r++)
 						for (int c = 0; c < 8; c++)
-							if (m[r][c] == fe || m[r][c] == fp)
-								cell(r, c, bcol);
+							if (m[r][c] == fe || m[r][c] == fp) cell(r, c, bcol);
 					continue;
 				}
-				if (a->gaze_x == 0 && a->gaze_y == 0)
-					continue;
+				if (a->gaze_x == 0 && a->gaze_y == 0) continue;
 				std::vector<std::pair<int, int>> pc;
 				for (int r = 0; r < 8; r++)
 					for (int c = 0; c < 8; c++)
-						if (m[r][c] == fp)
-							pc.push_back({r, c});
-				if (pc.empty())
-					continue;
+						if (m[r][c] == fp) pc.push_back({r, c});
+				if (pc.empty()) continue;
 				auto inside = [&](int r, int c) {
 					return r >= 0 && r < 8 && c >= 0 && c < 8 && (m[r][c] == fe || m[r][c] == fp);
 				};
@@ -1381,54 +1190,43 @@ void draw_scene(Avatar *a)
 				int sx = 0, sy = 0;
 				for (auto &cd : cand) {
 					bool ok = true;
-					for (auto &p : pc)
-						if (!inside(p.first + cd[1], p.second + cd[0])) {
-							ok = false;
-							break;
-						}
-					if (ok) {
-						sx = cd[0];
-						sy = cd[1];
-						break;
-					}
+					for (auto &p : pc) if (!inside(p.first + cd[1], p.second + cd[0])) { ok = false; break; }
+					if (ok) { sx = cd[0]; sy = cd[1]; break; }
 				}
-				if (!sx && !sy)
-					continue;
+				if (!sx && !sy) continue;
 				vec4 wcol = tone;
-				for (int r = 0; r < 8; r++)
-					for (int c = 0; c < 8; c++)
-						if (m[r][c] == fe)
-							wcol = fcell(r, c);
-				for (auto &p : pc)
-					cell(p.first, p.second, wcol);
-				for (auto &p : pc)
-					cell(p.first + sy, p.second + sx, fcell(p.first, p.second));
+				for (int r = 0; r < 8; r++) for (int c = 0; c < 8; c++) if (m[r][c] == fe) wcol = fcell(r, c);
+				for (auto &p : pc) cell(p.first, p.second, wcol);
+				for (auto &p : pc) cell(p.first + sy, p.second + sx, fcell(p.first, p.second));
 			}
-
 			if (a->brow_up) {
 				for (int r = 0; r < 8; r++)
 					for (int c = 0; c < 8; c++)
-						if (m[r][c] == 3 || m[r][c] == 4)
-							cell(r, c, r > 0 ? fcell(r - 1, c) : tone);
+						if (m[r][c] == 3 || m[r][c] == 4) cell(r, c, r > 0 ? fcell(r - 1, c) : tone);
 				for (int r = 1; r < 8; r++)
 					for (int c = 0; c < 8; c++)
-						if (m[r][c] == 3 || m[r][c] == 4)
-							cell(r - 1, c, fcell(r, c));
+						if (m[r][c] == 3 || m[r][c] == 4) cell(r - 1, c, fcell(r, c));
 			}
-
 			if (a->mouth_on) {
-				vec4 tongue;
-				vec4_set(&tongue, 0.7f, 0.25f, 0.3f, 1.f);
+				vec4 tongue; vec4_set(&tongue, 0.7f, 0.25f, 0.3f, 1.f);
 				if (open > 0.12f)
-					for (int r = 0; r < 8; r++)
-						for (int c = 0; c < 8; c++)
-							if (m[r][c] == 5)
-								cell(r, c, mcol);
+					for (int r = 0; r < 8; r++) for (int c = 0; c < 8; c++)
+						if (m[r][c] == 5) cell(r, c, mcol);
 				if (open > 0.55f)
-					for (int r = 0; r < 8; r++)
-						for (int c = 0; c < 8; c++)
-							if (m[r][c] == 6)
-								cell(r, c, tongue);
+					for (int r = 0; r < 8; r++) for (int c = 0; c < 8; c++)
+						if (m[r][c] == 6) cell(r, c, tongue);
+			}
+			if (a->guides) {
+				static const float gc[8][3] = {{1.f, 0.3f, 0.6f}, {0.3f, 0.6f, 1.f}, {1.f, 0.8f, 0.2f},
+							       {0.7f, 0.5f, 1.f}, {0.f, 1.f, 1.f}, {0.2f, 1.f, 0.4f},
+							       {1.f, 0.5f, 0.1f}, {0.4f, 0.9f, 1.f}};
+				for (int r = 0; r < 8; r++)
+					for (int c = 0; c < 8; c++)
+						if (m[r][c] >= 1 && m[r][c] <= 8) {
+							vec4 g; int f = m[r][c] - 1;
+							vec4_set(&g, gc[f][0], gc[f][1], gc[f][2], 0.55f);
+							rectz((float)c, (float)r, c + 1.f, r + 1.f, g, 4.05f);
+						}
 			}
 		} else {
 			float ey = (float)a->eye_row;
@@ -1438,50 +1236,26 @@ void draw_scene(Avatar *a)
 			float sy = eh / 2.f;
 			for (int side = 0; side < 2; side++) {
 				float ex = side == 0 ? (float)a->eye_inset : 8.f - (float)a->eye_inset - ew;
-				eb[side].c0 = ex;
-				eb[side].r0 = ey;
-				eb[side].c1 = ex + ew;
-				eb[side].r1 = ey + eh;
+				eb[side].c0 = ex; eb[side].r0 = ey;
+				eb[side].c1 = ex + ew; eb[side].r1 = ey + eh;
 				eb[side].ok = true;
 				auto er = [&](float x0, float y0, float x1, float y1, const vec4 &col) {
 					rect(ex + x0 * sx, ey + y0 * sy, ex + x1 * sx, ey + y1 * sy, col);
 				};
-				if (cl[side]) {
-					rect(ex, ey, ex + ew, ey + eh, bcol);
-					continue;
-				}
-				if (a->eye_type != 0)
-					rect(ex, ey, ex + ew, ey + eh, tone);
+				if (cl[side]) { rect(ex, ey, ex + ew, ey + eh, bcol); continue; }
+				if (a->eye_type != 0) rect(ex, ey, ex + ew, ey + eh, tone);
 				switch (a->eye_type) {
-				case 1:
-					er(0.5f, 0.f, 1.5f, 2.f, ecol);
-					break;
-				case 2:
-					er(0.f, 0.f, 2.f, 2.f, white);
-					er(0.5f, 0.5f, 1.5f, 1.5f, ecol);
-					break;
-				case 3:
-					er(0.f, 0.5f, 2.f, 1.f, ecol);
-					er(0.f, 1.f, 0.5f, 1.5f, ecol);
-					er(1.5f, 1.f, 2.f, 1.5f, ecol);
-					break;
-				case 4:
-					er(0.f, 1.f, 2.f, 2.f, white);
-					er(0.5f, 1.f, 1.5f, 2.f, ecol);
-					er(0.f, 0.75f, 2.f, 1.f, ecol);
-					break;
-				case 5:
-					er(0.f, 0.f, 0.5f, 0.5f, ecol);
-					er(1.5f, 0.f, 2.f, 0.5f, ecol);
+				case 1: er(0.5f, 0.f, 1.5f, 2.f, ecol); break;
+				case 2: er(0.f, 0.f, 2.f, 2.f, white); er(0.5f, 0.5f, 1.5f, 1.5f, ecol); break;
+				case 3: er(0.f, 0.5f, 2.f, 1.f, ecol); er(0.f, 1.f, 0.5f, 1.5f, ecol);
+					er(1.5f, 1.f, 2.f, 1.5f, ecol); break;
+				case 4: er(0.f, 1.f, 2.f, 2.f, white); er(0.5f, 1.f, 1.5f, 2.f, ecol);
+					er(0.f, 0.75f, 2.f, 1.f, ecol); break;
+				case 5: er(0.f, 0.f, 0.5f, 0.5f, ecol); er(1.5f, 0.f, 2.f, 0.5f, ecol);
 					er(0.75f, 0.75f, 1.25f, 1.25f, ecol);
-					er(0.f, 1.5f, 0.5f, 2.f, ecol);
-					er(1.5f, 1.5f, 2.f, 2.f, ecol);
-					break;
-				case 6:
-					er(0.f, 1.f, 2.f, 1.5f, ecol);
-					break;
-				default:
-					break;
+					er(0.f, 1.5f, 0.5f, 2.f, ecol); er(1.5f, 1.5f, 2.f, 2.f, ecol); break;
+				case 6: er(0.f, 1.f, 2.f, 1.5f, ecol); break;
+				default: break;
 				}
 			}
 
@@ -1489,39 +1263,27 @@ void draw_scene(Avatar *a)
 			float mx0 = 4.f - mw / 2.f;
 			float mbase = (float)a->mouth_row + a->mouth_offset;
 			float closed_h = 0.5f;
-
 			auto mouth_span = [&](float h, float &top, float &bot) {
 				switch (a->mouth_open_mode) {
-				case 0:
-					top = mbase;
-					bot = mbase + h;
-					break;
-				case 2:
-					top = mbase + closed_h - h;
-					bot = mbase + closed_h;
-					break;
-				default:
-					top = mbase + closed_h * 0.5f - h * 0.5f;
-					bot = mbase + closed_h * 0.5f + h * 0.5f;
-					break;
+				case 0: top = mbase; bot = mbase + h; break;
+				case 2: top = mbase + closed_h - h; bot = mbase + closed_h; break;
+				default: top = mbase + closed_h * 0.5f - h * 0.5f;
+					 bot = mbase + closed_h * 0.5f + h * 0.5f; break;
 				}
 				top = std::max(0.f, top);
 				bot = std::min(8.f, bot);
 			};
-
 			float mh = closed_h + open * (a->mouth_h - closed_h);
 			float mt, mb;
 			mouth_span(mh, mt, mb);
-			if (a->mouth_on && open > 0.1f)
-				rect(mx0, mt, mx0 + mw, mb, mcol);
+			if (a->mouth_on && open > 0.1f) rect(mx0, mt, mx0 + mw, mb, mcol);
 
 			if (a->guides) {
 				vec4 g1, g2;
 				vec4_set(&g1, 1.f, 0.f, 1.f, 0.55f);
 				vec4_set(&g2, 0.f, 1.f, 1.f, 0.55f);
 				for (int s = 0; s < 2; s++)
-					if (eb[s].ok)
-						rect(eb[s].c0, eb[s].r0, eb[s].c1, eb[s].r1, g1);
+					if (eb[s].ok) rect(eb[s].c0, eb[s].r0, eb[s].c1, eb[s].r1, g1);
 				float gt, gb;
 				mouth_span(a->mouth_h, gt, gb);
 				rect(mx0, gt, mx0 + mw, gb, g2);
@@ -1531,11 +1293,9 @@ void draw_scene(Avatar *a)
 		{
 			int E = a->expression;
 			if (E == 1) {
-				vec4 blush;
-				vec4_set(&blush, 240.f / 255.f, 138.f / 255.f, 160.f / 255.f, 1.f);
+				vec4 blush; vec4_set(&blush, 240.f / 255.f, 138.f / 255.f, 160.f / 255.f, 1.f);
 				for (int s = 0; s < 2; s++) {
-					if (!eb[s].ok)
-						continue;
+					if (!eb[s].ok) continue;
 					rect(eb[s].c0, eb[s].r1 - 1.f, eb[s].c0 + 1.f, eb[s].r1, blush);
 					if (eb[s].c0 + 1.f < eb[s].c1)
 						rect(eb[s].c0 + 1.f, eb[s].r1 - 1.f, eb[s].c0 + 2.f, eb[s].r1, blush);
@@ -1546,21 +1306,17 @@ void draw_scene(Avatar *a)
 				vec4_set(&tl, 185.f / 255.f, 213.f / 255.f, 255.f / 255.f, 1.f);
 				vec4_set(&td, 77.f / 255.f, 148.f / 255.f, 232.f / 255.f, 1.f);
 				for (int s = 0; s < 2; s++) {
-					if (!eb[s].ok)
-						continue;
+					if (!eb[s].ok) continue;
 					float col = s == 1 ? eb[s].c1 - 1.f : eb[s].c0;
 					int nc = 1 + ((int)(t * 3.f) % 3);
 					rect(col, eb[s].r1, col + 1.f, eb[s].r1 + 1.f, tl);
-					for (int i = 1; i < nc; i++)
-						rect(col, eb[s].r1 + i, col + 1.f, eb[s].r1 + i + 1.f, td);
+					for (int i = 1; i < nc; i++) rect(col, eb[s].r1 + i, col + 1.f, eb[s].r1 + i + 1.f, td);
 				}
 			}
 			if (E == 6) {
-				vec4 tp;
-				vec4_set(&tp, 140.f / 255.f, 106.f / 255.f, 140.f / 255.f, 1.f);
+				vec4 tp; vec4_set(&tp, 140.f / 255.f, 106.f / 255.f, 140.f / 255.f, 1.f);
 				for (int s = 0; s < 2; s++)
-					if (eb[s].ok)
-						rect(eb[s].c0, eb[s].r1, eb[s].c1, eb[s].r1 + 1.f, tp);
+					if (eb[s].ok) rect(eb[s].c0, eb[s].r1, eb[s].c1, eb[s].r1 + 1.f, tp);
 			}
 			if (E == 2) {
 				vec4 sl, sd;
@@ -1573,10 +1329,8 @@ void draw_scene(Avatar *a)
 			}
 			if (E == 4) {
 				vec4 red;
-				if ((int)(t * 4.f) % 2)
-					vec4_set(&red, 208.f / 255.f, 32.f / 255.f, 32.f / 255.f, 1.f);
-				else
-					vec4_set(&red, 255.f / 255.f, 59.f / 255.f, 59.f / 255.f, 1.f);
+				if ((int)(t * 4.f) % 2) vec4_set(&red, 208.f / 255.f, 32.f / 255.f, 32.f / 255.f, 1.f);
+				else vec4_set(&red, 1.f, 59.f / 255.f, 59.f / 255.f, 1.f);
 				static const char *pat[5] = {"XX.XX", "X...X", ".....", "X...X", "XX.XX"};
 				for (int y = 0; y < 5; y++)
 					for (int x = 0; x < 5; x++)
@@ -1606,21 +1360,24 @@ void draw_scene(Avatar *a)
 	if (modern) {
 		gs_effect_set_texture(img_p, a->img.texture);
 		gs_effect_set_next_sampler(img_p, a->sampler);
-		while (gs_effect_loop(eff, "Draw"))
-			parts(1);
+		while (gs_effect_loop(eff, "Draw")) parts(1);
 	}
 
 	gs_matrix_pop();
 	gs_projection_pop();
+
+	/* particles drawn last, in world space */
+	gs_effect_t *fxeff = obs_get_base_effect(OBS_EFFECT_SOLID);
+	gs_eparam_t *fxcp = gs_effect_get_param_by_name(fxeff, "color");
+	while (gs_effect_loop(fxeff, "Solid"))
+		fx_draw(a, fxcp);
 }
 
 void sa_render(void *data, gs_effect_t *)
 {
 	Avatar *a = static_cast<Avatar *>(data);
-	if (!a->img_loaded || !a->img.loaded || !a->img.texture)
-		return;
-	if (!a->render)
-		a->render = gs_texrender_create(GS_RGBA, GS_Z24_S8);
+	if (!a->img_loaded || !a->img.loaded || !a->img.texture) return;
+	if (!a->render) a->render = gs_texrender_create(GS_RGBA, GS_Z24_S8);
 
 	gs_texrender_reset(a->render);
 	if (gs_texrender_begin(a->render, a->width, a->height)) {
@@ -1631,8 +1388,7 @@ void sa_render(void *data, gs_effect_t *)
 		gs_depth_function(GS_LEQUAL);
 		gs_set_cull_mode(GS_NEITHER);
 		gs_blend_state_push();
-		gs_blend_function_separate(GS_BLEND_SRCALPHA, GS_BLEND_INVSRCALPHA, GS_BLEND_ONE,
-					   GS_BLEND_INVSRCALPHA);
+		gs_blend_function_separate(GS_BLEND_SRCALPHA, GS_BLEND_INVSRCALPHA, GS_BLEND_ONE, GS_BLEND_INVSRCALPHA);
 		draw_scene(a);
 		gs_blend_state_pop();
 		gs_enable_depth_test(false);
@@ -1640,8 +1396,7 @@ void sa_render(void *data, gs_effect_t *)
 	}
 
 	gs_texture_t *tex = gs_texrender_get_texture(a->render);
-	if (!tex)
-		return;
+	if (!tex) return;
 	gs_effect_t *eff = obs_get_base_effect(OBS_EFFECT_DEFAULT);
 	gs_eparam_t *p = gs_effect_get_param_by_name(eff, "image");
 	gs_effect_set_texture(p, tex);
@@ -1656,10 +1411,324 @@ obs_source_info g_info;
 
 } // namespace
 
+/* ===========================================================================
+ *  Dock panel  (Q_OBJECT — needs Qt's moc preprocessor)
+ * =========================================================================== */
+static const QColor kFaceColours[8] = {
+	QColor(255,  77, 154), QColor( 77, 154, 255), QColor(255, 204,  51), QColor(179, 136, 255),
+	QColor(  0, 229, 255), QColor( 51, 224, 122), QColor(255, 138,  31), QColor(127, 233, 255)
+};
+
+class SkinAvatarDock : public QWidget {
+	Q_OBJECT
+public:
+	explicit SkinAvatarDock(QWidget *parent = nullptr) : QWidget(parent)
+	{
+		BuildUi();
+		RefreshSourceList();
+	}
+	~SkinAvatarDock() override = default;
+
+private slots:
+	void RefreshSourceList()
+	{
+		m_loading = true;
+		m_sourceCombo->clear();
+		struct Ctx { QStringList names; } ctx;
+		obs_enum_sources([](void *p, obs_source_t *s) -> bool {
+			auto *c = static_cast<Ctx *>(p);
+			const char *id = obs_source_get_id(s);
+			if (id && std::strcmp(id, kSourceId) == 0) {
+				const char *n = obs_source_get_name(s);
+				if (n && *n) c->names.append(QString::fromUtf8(n));
+			}
+			return true;
+		}, &ctx);
+		for (const QString &n : ctx.names) m_sourceCombo->addItem(n);
+		int idx = m_sourceCombo->findText(m_currentSource);
+		if (idx >= 0) m_sourceCombo->setCurrentIndex(idx);
+		else if (m_sourceCombo->count() > 0) {
+			m_sourceCombo->setCurrentIndex(0);
+			m_currentSource = m_sourceCombo->itemText(0);
+		} else m_currentSource.clear();
+		m_loading = false;
+		LoadFromSource();
+	}
+
+	void OnSourceChanged(int) { if (m_loading) return; m_currentSource = m_sourceCombo->currentText(); LoadFromSource(); }
+
+	void OnFaceCellClicked(int row, int col)
+	{
+		if (m_currentSource.isEmpty()) return;
+		QStringList lines = NormaliseMap(ReadFaceMap());
+		QChar ch = lines[row][col];
+		int f = ch.isDigit() ? ch.digitValue() : 0;
+		f = (f + 1) % 9;
+		lines[row][col] = (f == 0) ? QChar(QLatin1Char('.')) : QChar(QChar::fromLatin1('0' + f));
+		ApplyString("face_map", lines.join(QLatin1Char('\n')));
+		UpdateFaceGrid();
+	}
+
+	void OnClearFace() { ApplyString("face_map", DefaultFaceMap()); UpdateFaceGrid(); }
+	void OnEyeColorClicked()   { PickColour(m_eyeColor,   "eye_color"); }
+	void OnBlinkColorClicked() { PickColour(m_blinkColor, "blink_color"); }
+	void OnMouthColorClicked() { PickColour(m_mouthColor, "mouth_color"); }
+	void OnPoseChanged(int i)  { if (!m_loading) ApplyInt("pose", i); }
+	void OnExpressionChanged(int i) { if (!m_loading) ApplyInt("expression", i); }
+	void OnFxChanged(int i)    { if (!m_loading) ApplyInt("fx_type", i); }
+
+private:
+	QString       m_currentSource;
+	QComboBox    *m_sourceCombo   = nullptr;
+	QPushButton  *m_refreshButton = nullptr;
+	QPushButton  *m_faceGrid[8][8] = {};
+	QPushButton  *m_eyeColorBtn   = nullptr;
+	QPushButton  *m_blinkColorBtn = nullptr;
+	QPushButton  *m_mouthColorBtn = nullptr;
+	QColor        m_eyeColor   = QColor(0x18, 0x18, 0x18);
+	QColor        m_blinkColor = QColor(0x18, 0x18, 0x18);
+	QColor        m_mouthColor = QColor(0x10, 0x10, 0x28);
+	QComboBox    *m_poseCombo = nullptr;
+	QComboBox    *m_exprCombo = nullptr;
+	QComboBox    *m_fxCombo   = nullptr;
+	bool          m_loading   = false;
+
+	static QString DefaultFaceMap()
+	{
+		return QStringLiteral("........\n........\n........\n........\n"
+				      ".17..82.\n........\n..5555..\n...66...");
+	}
+
+	static QStringList NormaliseMap(const QString &raw)
+	{
+		QStringList lines = raw.split(QLatin1Char('\n'));
+		while (lines.size() < 8) lines.append(QString(8, QLatin1Char('.')));
+		for (int i = 0; i < 8; ++i) {
+			if (lines[i].size() < 8) lines[i] += QString(8 - lines[i].size(), QLatin1Char('.'));
+			else if (lines[i].size() > 8) lines[i] = lines[i].left(8);
+		}
+		return lines.mid(0, 8);
+	}
+
+	static uint32_t PackColour(const QColor &c)
+	{
+		return 0xFF000000u | (uint32_t(c.red())) | (uint32_t(c.green()) << 8) | (uint32_t(c.blue()) << 16);
+	}
+
+	void BuildUi()
+	{
+		auto *root = new QVBoxLayout(this);
+		root->setContentsMargins(8, 8, 8, 8);
+		root->setSpacing(8);
+
+		auto *srcRow = new QHBoxLayout();
+		srcRow->addWidget(new QLabel(tr("Avatar Source:"), this));
+		m_sourceCombo = new QComboBox(this);
+		m_sourceCombo->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+		srcRow->addWidget(m_sourceCombo);
+		m_refreshButton = new QPushButton(tr("\u27F3"), this);
+		m_refreshButton->setFixedWidth(28);
+		srcRow->addWidget(m_refreshButton);
+		root->addLayout(srcRow);
+		connect(m_sourceCombo, QOverload<int>::of(&QComboBox::currentIndexChanged),
+			this, &SkinAvatarDock::OnSourceChanged);
+		connect(m_refreshButton, &QPushButton::clicked, this, &SkinAvatarDock::RefreshSourceList);
+
+		auto *faceGroup  = new QGroupBox(tr("Face Map (click a cell to cycle parts)"), this);
+		auto *faceLayout = new QVBoxLayout(faceGroup);
+		auto *grid       = new QGridLayout();
+		grid->setSpacing(1);
+		for (int r = 0; r < 8; ++r) {
+			for (int c = 0; c < 8; ++c) {
+				auto *btn = new QPushButton(this);
+				btn->setFixedSize(32, 32);
+				btn->setFlat(true);
+				QFont f = btn->font(); f.setPointSize(10); f.setBold(true); btn->setFont(f);
+				grid->addWidget(btn, r, c);
+				m_faceGrid[r][c] = btn;
+				connect(btn, &QPushButton::clicked, this, [this, r, c]() { OnFaceCellClicked(r, c); });
+			}
+		}
+		faceLayout->addLayout(grid);
+		auto *hint = new QLabel(tr("Click cycles . \u2192 1 \u2192 ... \u2192 8 \u2192 ."), this);
+		hint->setStyleSheet(QStringLiteral("color:#888; font-size:10px;"));
+		faceLayout->addWidget(hint);
+		auto *clearBtn = new QPushButton(tr("Reset Face"), this);
+		faceLayout->addWidget(clearBtn);
+		connect(clearBtn, &QPushButton::clicked, this, &SkinAvatarDock::OnClearFace);
+		root->addWidget(faceGroup);
+
+		auto *colGroup  = new QGroupBox(tr("Colors"), this);
+		auto *colLayout = new QHBoxLayout(colGroup);
+		m_eyeColorBtn   = new QPushButton(tr("Eye"), this);
+		m_blinkColorBtn = new QPushButton(tr("Blink"), this);
+		m_mouthColorBtn = new QPushButton(tr("Mouth"), this);
+		colLayout->addWidget(m_eyeColorBtn);
+		colLayout->addWidget(m_blinkColorBtn);
+		colLayout->addWidget(m_mouthColorBtn);
+		root->addWidget(colGroup);
+		connect(m_eyeColorBtn,   &QPushButton::clicked, this, &SkinAvatarDock::OnEyeColorClicked);
+		connect(m_blinkColorBtn, &QPushButton::clicked, this, &SkinAvatarDock::OnBlinkColorClicked);
+		connect(m_mouthColorBtn, &QPushButton::clicked, this, &SkinAvatarDock::OnMouthColorClicked);
+
+		auto *presetGroup = new QGroupBox(tr("Presets"), this);
+		auto *presetGrid  = new QGridLayout(presetGroup);
+		presetGrid->setColumnStretch(1, 1);
+		presetGrid->addWidget(new QLabel(tr("Pose:"), this), 0, 0);
+		m_poseCombo = new QComboBox(this);
+		m_poseCombo->addItems({tr("Standing"), tr("Sitting"), tr("Wave"), tr("Cheer"), tr("Shrug"),
+				       tr("Hands on hips"), tr("Arms crossed"), tr("Thinking"), tr("Dozing"),
+				       tr("Lean forward"), tr("Hop"), tr("Float")});
+		presetGrid->addWidget(m_poseCombo, 0, 1);
+		presetGrid->addWidget(new QLabel(tr("Expression:"), this), 1, 0);
+		m_exprCombo = new QComboBox(this);
+		m_exprCombo->addItems({tr("None"), tr("Blush"), tr("Sweat drop"), tr("Tears"),
+				       tr("Anger mark"), tr("Gloom"), tr("Tired"), tr("Wink")});
+		presetGrid->addWidget(m_exprCombo, 1, 1);
+		presetGrid->addWidget(new QLabel(tr("Particles:"), this), 2, 0);
+		m_fxCombo = new QComboBox(this);
+		m_fxCombo->addItems({tr("None"), tr("Rain"), tr("Snow"), tr("Sakura petals"),
+				     tr("Autumn leaves"), tr("Embers"), tr("Fireflies"), tr("Bubbles"),
+				     tr("Confetti"), tr("Hearts"), tr("Sparkles")});
+		presetGrid->addWidget(m_fxCombo, 2, 1);
+		root->addWidget(presetGroup);
+		connect(m_poseCombo, QOverload<int>::of(&QComboBox::currentIndexChanged),
+			this, &SkinAvatarDock::OnPoseChanged);
+		connect(m_exprCombo, QOverload<int>::of(&QComboBox::currentIndexChanged),
+			this, &SkinAvatarDock::OnExpressionChanged);
+		connect(m_fxCombo,   QOverload<int>::of(&QComboBox::currentIndexChanged),
+			this, &SkinAvatarDock::OnFxChanged);
+
+		root->addStretch();
+		UpdateFaceGrid();
+		UpdateColorButtons();
+	}
+
+	void LoadFromSource()
+	{
+		m_eyeColor   = QColor(0x18, 0x18, 0x18);
+		m_blinkColor = QColor(0x18, 0x18, 0x18);
+		m_mouthColor = QColor(0x10, 0x10, 0x28);
+		if (!m_currentSource.isEmpty()) {
+			obs_source_t *src = obs_get_source_by_name(m_currentSource.toUtf8().constData());
+			if (src) {
+				obs_data_t *s = obs_source_get_settings(src);
+				if (s) {
+					uint32_t ec = (uint32_t)obs_data_get_int(s, "eye_color");
+					uint32_t bc = (uint32_t)obs_data_get_int(s, "blink_color");
+					uint32_t mc = (uint32_t)obs_data_get_int(s, "mouth_color");
+					m_eyeColor   = QColor(ec & 0xFF, (ec >> 8) & 0xFF, (ec >> 16) & 0xFF);
+					m_blinkColor = QColor(bc & 0xFF, (bc >> 8) & 0xFF, (bc >> 16) & 0xFF);
+					m_mouthColor = QColor(mc & 0xFF, (mc >> 8) & 0xFF, (mc >> 16) & 0xFF);
+					m_loading = true;
+					m_poseCombo->setCurrentIndex((int)obs_data_get_int(s, "pose"));
+					m_exprCombo->setCurrentIndex((int)obs_data_get_int(s, "expression"));
+					m_fxCombo->setCurrentIndex((int)obs_data_get_int(s, "fx_type"));
+					m_loading = false;
+					obs_data_release(s);
+				}
+				obs_source_release(src);
+			}
+		}
+		UpdateFaceGrid();
+		UpdateColorButtons();
+	}
+
+	void ApplyInt(const char *key, int value)
+	{
+		if (m_currentSource.isEmpty() || m_loading) return;
+		obs_source_t *src = obs_get_source_by_name(m_currentSource.toUtf8().constData());
+		if (!src) return;
+		obs_data_t *s = obs_source_get_settings(src);
+		if (s) { obs_data_set_int(s, key, (long long)value); obs_source_update(src, s); obs_data_release(s); }
+		obs_source_release(src);
+	}
+
+	void ApplyString(const char *key, const QString &value)
+	{
+		if (m_currentSource.isEmpty() || m_loading) return;
+		obs_source_t *src = obs_get_source_by_name(m_currentSource.toUtf8().constData());
+		if (!src) return;
+		obs_data_t *s = obs_source_get_settings(src);
+		if (s) {
+			obs_data_set_string(s, key, value.toUtf8().constData());
+			obs_source_update(src, s);
+			obs_data_release(s);
+		}
+		obs_source_release(src);
+	}
+
+	QString ReadFaceMap()
+	{
+		if (m_currentSource.isEmpty()) return DefaultFaceMap();
+		obs_source_t *src = obs_get_source_by_name(m_currentSource.toUtf8().constData());
+		if (!src) return DefaultFaceMap();
+		QString out = DefaultFaceMap();
+		obs_data_t *s = obs_source_get_settings(src);
+		if (s) {
+			const char *v = obs_data_get_string(s, "face_map");
+			if (v && *v) out = QString::fromUtf8(v);
+			obs_data_release(s);
+		}
+		obs_source_release(src);
+		return out;
+	}
+
+	void UpdateFaceGrid()
+	{
+		QStringList lines = NormaliseMap(ReadFaceMap());
+		for (int r = 0; r < 8; ++r) {
+			for (int c = 0; c < 8; ++c) {
+				QChar ch = lines[r][c];
+				int f = ch.isDigit() ? ch.digitValue() : 0;
+				auto *btn = m_faceGrid[r][c];
+				if (f >= 1 && f <= 8) {
+					const QColor &col = kFaceColours[f - 1];
+					QString fg = (col.lightness() > 128) ? QStringLiteral("#000") : QStringLiteral("#fff");
+					btn->setText(QString::number(f));
+					btn->setStyleSheet(QStringLiteral(
+						"QPushButton { border:1px solid #888; background:%1; color:%2; }")
+						.arg(col.name(), fg));
+				} else {
+					btn->setText(QString());
+					btn->setStyleSheet(QStringLiteral(
+						"QPushButton { border:1px solid #555; background:#2a2a2a; }"
+						"QPushButton:hover { border:1px solid #aaa; }"));
+				}
+			}
+		}
+	}
+
+	void UpdateColorButtons()
+	{
+		auto style = [](QPushButton *b, const QColor &col) {
+			QString fg = (col.lightness() > 128) ? QStringLiteral("#000") : QStringLiteral("#fff");
+			b->setStyleSheet(QStringLiteral(
+				"QPushButton { background:%1; color:%2; border:1px solid #555; }")
+				.arg(col.name(), fg));
+		};
+		style(m_eyeColorBtn, m_eyeColor);
+		style(m_blinkColorBtn, m_blinkColor);
+		style(m_mouthColorBtn, m_mouthColor);
+	}
+
+	void PickColour(QColor &target, const char *key)
+	{
+		QColor c = QColorDialog::getColor(target, this, tr("Choose color"));
+		if (!c.isValid()) return;
+		target = c;
+		ApplyInt(key, (int)PackColour(c));
+		UpdateColorButtons();
+	}
+};
+
+/* ===========================================================================
+ *  Module entry
+ * =========================================================================== */
 bool obs_module_load(void)
 {
 	std::memset(&g_info, 0, sizeof(g_info));
-	g_info.id = "skin_avatar";
+	g_info.id = kSourceId;
 	g_info.type = OBS_SOURCE_TYPE_INPUT;
 	g_info.output_flags = OBS_SOURCE_VIDEO | OBS_SOURCE_CUSTOM_DRAW;
 	g_info.get_name = sa_name;
@@ -1674,8 +1743,20 @@ bool obs_module_load(void)
 	g_info.video_render = sa_render;
 	g_info.icon_type = OBS_ICON_TYPE_IMAGE;
 	obs_register_source(&g_info);
+
+	auto *dock = new SkinAvatarDock();
+	if (!obs_frontend_add_dock_by_id("skin_avatar_dock", "Skin Avatar", dock)) {
+		obs_log(LOG_WARNING, "skin avatar: failed to register dock panel");
+		delete dock;
+	}
+
 	obs_log(LOG_INFO, "skin avatar plugin loaded (version %s)", PLUGIN_VERSION);
 	return true;
 }
 
-void obs_module_unload(void) {}
+void obs_module_unload(void)
+{
+	obs_frontend_remove_dock("skin_avatar_dock");
+}
+
+#include "plugin-main.moc"
