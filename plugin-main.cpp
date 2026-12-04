@@ -88,8 +88,15 @@ struct Avatar {
 	std::string audio_name;
 	std::string skin_path;
 	std::string particle_dir;
+	std::string cape_path;
 
 	gs_texture_t *skin_texture = nullptr;
+	gs_texture_t *cape_texture = nullptr;
+	bool skin_layers = true;
+	float layer_depth = 0.25f;
+	bool cape_enabled = true;
+	float cape_strength = 1.0f;
+	Spring cape_spring;
 	uint32_t skin_width = 0;
 	uint32_t skin_height = 0;
 	bool img_loaded = false;
@@ -285,6 +292,16 @@ void load_skin(Avatar *a)
 	a->img_loaded = true;
 }
 
+void load_cape(Avatar *a)
+{
+	if (a->cape_texture) {
+		gs_texture_destroy(a->cape_texture);
+		a->cape_texture = nullptr;
+	}
+	if (a->cape_path.empty()) return;
+	a->cape_texture = gs_texture_create_from_file(a->cape_path.c_str());
+}
+
 void parse_face_map(Avatar *a, const std::string &txt)
 {
 	std::memset(a->fmap, 0, sizeof(a->fmap));
@@ -318,8 +335,8 @@ vec4 color_from(uint32_t c)
 /* ---------- geometry ---------- */
 void tri_vert(const V3 &p, float u, float v)
 {
-    gs_texcoord(u, v, 0);
-    gs_vertex3f(p.x, p.y, p.z);
+	gs_texcoord(u, v, 0);
+	gs_vertex3f(p.x, p.y, p.z);
 }
 
 void emit_quad(V3 a, V3 b, V3 c, V3 d, float u0, float v0, float u1, float v1)
@@ -713,6 +730,18 @@ void sa_update(void *data, obs_data_t *s)
 	a->fx_speed = (float)obs_data_get_double(s, "fx_speed");
 	a->fx_size = (float)obs_data_get_double(s, "fx_size");
 	a->fx_wind = (float)obs_data_get_double(s, "fx_wind");
+
+	a->skin_layers = obs_data_get_bool(s, "skin_layers");
+	a->layer_depth = (float)obs_data_get_double(s, "layer_depth");
+	a->cape_enabled = obs_data_get_bool(s, "cape_enabled");
+	a->cape_strength = (float)obs_data_get_double(s, "cape_strength");
+	std::string cape = obs_data_get_string(s, "cape_path");
+	if (cape != a->cape_path) {
+		a->cape_path = cape;
+		obs_enter_graphics();
+		load_cape(a);
+		obs_leave_graphics();
+	}
 }
 
 void sa_defaults(obs_data_t *s)
@@ -761,6 +790,11 @@ void sa_defaults(obs_data_t *s)
 	obs_data_set_default_double(s, "fx_speed", 1.0);
 	obs_data_set_default_double(s, "fx_size", 1.0);
 	obs_data_set_default_double(s, "fx_wind", 0.0);
+	obs_data_set_default_bool(s, "skin_layers", true);
+	obs_data_set_default_double(s, "layer_depth", 0.25);
+	obs_data_set_default_string(s, "cape_path", "");
+	obs_data_set_default_bool(s, "cape_enabled", true);
+	obs_data_set_default_double(s, "cape_strength", 1.0);
 }
 
 bool add_audio_sources(void *param, obs_source_t *src)
@@ -797,6 +831,13 @@ obs_properties_t *sa_props(void *)
 	obs_property_list_add_int(arms, "Auto-detect", 0);
 	obs_property_list_add_int(arms, "Wide (Steve)", 1);
 	obs_property_list_add_int(arms, "Slim (Alex)", 2);
+	obs_properties_t *layers = obs_properties_create();
+	obs_properties_add_bool(layers, "skin_layers", "Enable 3D outer skin layers");
+	obs_properties_add_float_slider(layers, "layer_depth", "Outer layer thickness", 0.05, 0.8, 0.01);
+	obs_properties_add_path(layers, "cape_path", "Cape texture PNG", OBS_PATH_FILE, "PNG image (*.png)", nullptr);
+	obs_properties_add_bool(layers, "cape_enabled", "Enable cape");
+	obs_properties_add_float_slider(layers, "cape_strength", "Cape movement", 0.0, 2.5, 0.05);
+	obs_properties_add_group(p, "layers_group", "3D Skin Layers and Cape", OBS_GROUP_NORMAL, layers);
 	obs_properties_t *pg = obs_properties_create();
 	obs_property_t *po = obs_properties_add_list(pg, "pose", "Pose", OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_INT);
 	const char *pnames[kPoseCount] = {"Standing", "Sitting", "Wave", "Cheer", "Shrug", "Hands on hips",
@@ -944,6 +985,7 @@ void sa_destroy(void *data)
 	detach_audio(a);
 	obs_enter_graphics();
 	if (a->skin_texture) gs_texture_destroy(a->skin_texture);
+	if (a->cape_texture) gs_texture_destroy(a->cape_texture);
 	clear_fx_textures(a);
 	if (a->render) gs_texrender_destroy(a->render);
 	if (a->sampler) gs_samplerstate_destroy(a->sampler);
@@ -1035,7 +1077,13 @@ void sa_tick(void *data, float dt)
 
 	static const float view_yaw[kViewCount] = {0.f, 0.f, 28.f, 90.f, 180.f};
 	float ty = a->view_preset == 0 ? a->cam_yaw : view_yaw[a->view_preset];
+	float old_yaw = a->yaw_eff;
 	a->yaw_eff += (ty - a->yaw_eff) * (1.f - std::exp(-dt * 5.f));
+	float turn_rate = (a->yaw_eff - old_yaw) / std::max(dt, 0.001f);
+	float cape_target = (-0.10f + std::sin(t * 1.7f) * 0.035f
+			     + std::clamp(turn_rate * 0.0025f, -0.35f, 0.35f)
+			     + std::clamp(a->bob.v * -0.003f, -0.25f, 0.25f)) * a->cape_strength;
+	a->cape_spring.step(cape_target, 18.f, 5.5f, dt);
 
 	fx_update(a, dt);
 }
@@ -1071,21 +1119,18 @@ void draw_scene(Avatar *a)
 	gs_matrix_identity();
 	gs_matrix_translate3f(0.f, 0.f, -dist);
 	gs_matrix_rotaa4f(1.f, 0.f, 0.f, a->cam_pitch * kPi / 180.f);
+	gs_matrix_rotaa4f(0.f, 1.f, 0.f, a->yaw_eff * kPi / 180.f);
 	gs_matrix_translate3f(0.f, -16.f + 0.5f * P.drop, 0.f);
 
-auto root_in = [&]() {
-    gs_matrix_push();
-
-    float offset_x = a->position_x * view_half_width(a) / 100.f;
-    float offset_y = a->position_y * view_half_height(a) / 100.f;
-
-    gs_matrix_translate3f(offset_x + a->sway_x, offset_y + body_y, 0.f);
-
-    gs_matrix_translate3f(0.f, 12.f, 0.f);
-    gs_matrix_rotaa4f(0.f, 1.f, 0.f, a->yaw_eff * kPi / 180.f);
-    gs_matrix_rotaa4f(0.f, 0.f, 1.f, a->sway_roll);
-    gs_matrix_translate3f(0.f, -12.f, 0.f);
-};
+	auto root_in = [&]() {
+		gs_matrix_push();
+		float offset_x = a->position_x * view_half_width(a) / 100.f;
+		float offset_y = a->position_y * view_half_height(a) / 100.f;
+		gs_matrix_translate3f(offset_x + a->sway_x, offset_y + body_y, 0.f);
+		gs_matrix_translate3f(0.f, 12.f, 0.f);
+		gs_matrix_rotaa4f(0.f, 0.f, 1.f, a->sway_roll);
+		gs_matrix_translate3f(0.f, -12.f, 0.f);
+	};
 	auto upper_in = [&]() {
 		gs_matrix_push();
 		gs_matrix_translate3f(0.f, 12.f + br, 0.f);
@@ -1115,7 +1160,7 @@ auto root_in = [&]() {
 	gs_effect_set_next_sampler(img_p, a->sampler);
 
 	auto parts = [&](int ov) {
-		float inf = ov ? 0.25f : 0.f;
+		float inf = ov ? a->layer_depth : 0.f;
 		float uo = ov ? 16.f : 0.f;
 		root_in();
 
@@ -1153,7 +1198,7 @@ auto root_in = [&]() {
 		gs_matrix_pop();
 
 		head_in();
-		box(ov ? 32 : 0, 0, 8, 8, 8, 0, 4, 0, ov ? 0.5f : 0.f, false);
+		box(ov ? 32 : 0, 0, 8, 8, 8, 0, 4, 0, ov ? a->layer_depth : 0.f, false);
 		gs_matrix_pop();
 
 		gs_matrix_pop();
@@ -1401,15 +1446,58 @@ auto root_in = [&]() {
 		gs_matrix_pop();
 	}
 
-	if (modern) {
+	if (modern && a->skin_layers) {
 		gs_effect_set_texture(img_p, a->skin_texture);
 		gs_effect_set_next_sampler(img_p, a->sampler);
 		while (gs_effect_loop(eff, "Draw")) parts(1);
 	}
 
+	/* Cape is a separate textured surface attached behind the shoulders. */
+	if (a->cape_enabled && a->cape_texture) {
+		gs_matrix_push();
+		root_in();
+		upper_in();
+		gs_matrix_translate3f(0.f, 23.0f, -2.35f);
+		gs_matrix_rotaa4f(1.f, 0.f, 0.f, a->cape_spring.x);
+		gs_effect_set_texture(img_p, a->cape_texture);
+		gs_effect_set_next_sampler(img_p, a->sampler);
+		while (gs_effect_loop(eff, "Draw")) {
+			const float half_w = 5.0f;
+			const float length = 16.0f;
+			const int segments = 8;
+			gs_render_start(true);
+			for (int i = 0; i < segments; ++i) {
+				float v0 = (float)i / segments;
+				float v1 = (float)(i + 1) / segments;
+				float y0 = -length * v0;
+				float y1 = -length * v1;
+				float z0 = -0.15f * std::sin(v0 * kPi) + 0.35f * v0 * v0;
+				float z1 = -0.15f * std::sin(v1 * kPi) + 0.35f * v1 * v1;
+				float u0 = 0.f, u1 = 1.f;
+				float tv0 = v0, tv1 = v1;
+				gs_texcoord(u0, tv0, 0); gs_vertex3f(-half_w, y0, z0);
+				gs_texcoord(u1, tv0, 0); gs_vertex3f( half_w, y0, z0);
+				gs_texcoord(u1, tv1, 0); gs_vertex3f( half_w, y1, z1);
+				gs_texcoord(u0, tv0, 0); gs_vertex3f(-half_w, y0, z0);
+				gs_texcoord(u1, tv1, 0); gs_vertex3f( half_w, y1, z1);
+				gs_texcoord(u0, tv1, 0); gs_vertex3f(-half_w, y1, z1);
+			}
+			gs_vertbuffer_t *cape_vb = gs_render_save();
+			if (cape_vb) {
+				gs_load_vertexbuffer(cape_vb);
+				gs_draw(GS_TRIS, 0, 0);
+				gs_vertexbuffer_destroy(cape_vb);
+			}
+		}
+		gs_matrix_pop();
+		gs_matrix_pop();
+		gs_matrix_pop();
+	}
+
 	/* Draw particles on a camera-facing plane spanning the visible canvas. */
 	gs_matrix_push();
 	gs_matrix_translate3f(0.f, 16.f - 0.5f * P.drop, 0.f);
+	gs_matrix_rotaa4f(0.f, 1.f, 0.f, -a->yaw_eff * kPi / 180.f);
 	gs_matrix_rotaa4f(1.f, 0.f, 0.f, -a->cam_pitch * kPi / 180.f);
 	gs_effect_t *fxeff = obs_get_base_effect(OBS_EFFECT_DEFAULT);
 	gs_eparam_t *fximage = gs_effect_get_param_by_name(fxeff, "image");
