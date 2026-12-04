@@ -1430,20 +1430,6 @@ void draw_scene(Avatar *a)
 							if (m[r][c] == 6)
 								cell(r, c, tongue);
 			}
-
-			if (a->guides) {
-				static const float gc[8][3] = {{1.f, 0.3f, 0.6f}, {0.3f, 0.6f, 1.f}, {1.f, 0.8f, 0.2f},
-							       {0.7f, 0.5f, 1.f}, {0.f, 1.f, 1.f},   {0.2f, 1.f, 0.4f},
-							       {1.f, 0.5f, 0.1f}, {0.4f, 0.9f, 1.f}};
-				for (int r = 0; r < 8; r++)
-					for (int c = 0; c < 8; c++)
-						if (m[r][c] >= 1 && m[r][c] <= 8) {
-							vec4 g;
-							int f = m[r][c] - 1;
-							vec4_set(&g, gc[f][0], gc[f][1], gc[f][2], 0.55f);
-							rectz((float)c, (float)r, c + 1.f, r + 1.f, g, 4.05f);
-						}
-			}
 		} else {
 			float ey = (float)a->eye_row;
 			float ew = (float)a->eye_w;
@@ -1503,6 +1489,7 @@ void draw_scene(Avatar *a)
 			float mx0 = 4.f - mw / 2.f;
 			float mbase = (float)a->mouth_row + a->mouth_offset;
 			float closed_h = 0.5f;
+
 			auto mouth_span = [&](float h, float &top, float &bot) {
 				switch (a->mouth_open_mode) {
 				case 0:
@@ -1521,6 +1508,7 @@ void draw_scene(Avatar *a)
 				top = std::max(0.f, top);
 				bot = std::min(8.f, bot);
 			};
+
 			float mh = closed_h + open * (a->mouth_h - closed_h);
 			float mt, mb;
 			mouth_span(mh, mt, mb);
@@ -1531,71 +1519,83 @@ void draw_scene(Avatar *a)
 				vec4 g1, g2;
 				vec4_set(&g1, 1.f, 0.f, 1.f, 0.55f);
 				vec4_set(&g2, 0.f, 1.f, 1.f, 0.55f);
-				for (int side = 0; side < 2; side++)
-					rectz(eb[side].c0, eb[side].r0, eb[side].c1, eb[side].r1, g1, 4.05f);
+				for (int s = 0; s < 2; s++)
+					if (eb[s].ok)
+						rect(eb[s].c0, eb[s].r0, eb[s].c1, eb[s].r1, g1);
 				float gt, gb;
 				mouth_span(a->mouth_h, gt, gb);
-				rectz(mx0, gt, mx0 + mw, gb, g2, 4.05f);
+				rect(mx0, gt, mx0 + mw, gb, g2);
 			}
 		}
 
-		switch (a->expression) {
-		case 1: {
-			vec4 c;
-			vec4_set(&c, 1.f, 0.45f, 0.55f, 0.55f);
-			for (int s = 0; s < 2; s++)
-				if (eb[s].ok)
-					rectz(eb[s].c0, eb[s].r1, eb[s].c1, eb[s].r1 + 1.f, c, 4.03f);
-			break;
-		}
-		case 2: {
-			float dy = std::sin(t * 3.f) * 0.15f;
-			vec4 c, tip;
-			vec4_set(&c, 0.45f, 0.72f, 1.f, 1.f);
-			vec4_set(&tip, 0.75f, 0.88f, 1.f, 1.f);
-			rectz(6.2f, -1.4f + dy, 7.f, 0.2f + dy, c, 4.6f);
-			rectz(6.2f, -1.4f + dy, 7.f, -0.8f + dy, tip, 4.6f);
-			break;
-		}
-		case 3: {
-			vec4 c;
-			vec4_set(&c, 0.4f, 0.65f, 1.f, 0.9f);
-			float len = 1.f + 0.6f * std::fabs(std::sin(t * 2.f));
-			for (int s = 0; s < 2; s++)
-				if (eb[s].ok) {
-					float cx = s == 0 ? eb[s].c0 : eb[s].c1 - 1.f;
-					rectz(cx, eb[s].r1, cx + 1.f, eb[s].r1 + len, c, 4.03f);
+		{
+			int E = a->expression;
+			if (E == 1) {
+				vec4 blush;
+				vec4_set(&blush, 240.f / 255.f, 138.f / 255.f, 160.f / 255.f, 1.f);
+				for (int s = 0; s < 2; s++) {
+					if (!eb[s].ok)
+						continue;
+					rect(eb[s].c0, eb[s].r1 - 1.f, eb[s].c0 + 1.f, eb[s].r1, blush);
+					if (eb[s].c0 + 1.f < eb[s].c1)
+						rect(eb[s].c0 + 1.f, eb[s].r1 - 1.f, eb[s].c0 + 2.f, eb[s].r1, blush);
 				}
-			break;
-		}
-		case 4: {
-			vec4 c;
-			vec4_set(&c, 0.85f, 0.1f, 0.1f, 1.f);
-			float pu = 0.9f + 0.1f * std::sin(t * 8.f);
-			rectz(5.8f, -0.4f, 7.8f * pu + 0.2f, 0.2f, c, 4.6f);
-			rectz(6.5f, -1.2f * pu - 0.1f, 7.1f, 0.9f * pu, c, 4.6f);
-			break;
-		}
-		case 5: {
-			vec4 c;
-			vec4_set(&c, 0.18f, 0.1f, 0.32f, 0.65f);
-			rectz(-0.5f, -2.f, 8.5f, 1.2f, c, 4.6f);
-			for (int i = 0; i < 5; i++) {
-				float x = 0.5f + i * 1.6f;
-				rectz(x, 1.2f, x + 0.4f, 2.7f + 0.8f * std::sin(t * 2.f + i), c, 4.6f);
 			}
-			break;
-		}
-		case 6: {
-			vec4 c;
-			vec4_set(&c, 0.45f, 0.3f, 0.55f, 0.55f);
-			for (int s = 0; s < 2; s++)
-				if (eb[s].ok)
-					rectz(eb[s].c0, eb[s].r1, eb[s].c1, eb[s].r1 + 0.6f, c, 4.03f);
-			break;
-		}
-		default:
-			break;
+			if (E == 3) {
+				vec4 tl, td;
+				vec4_set(&tl, 185.f / 255.f, 213.f / 255.f, 255.f / 255.f, 1.f);
+				vec4_set(&td, 77.f / 255.f, 148.f / 255.f, 232.f / 255.f, 1.f);
+				for (int s = 0; s < 2; s++) {
+					if (!eb[s].ok)
+						continue;
+					float col = s == 1 ? eb[s].c1 - 1.f : eb[s].c0;
+					int nc = 1 + ((int)(t * 3.f) % 3);
+					rect(col, eb[s].r1, col + 1.f, eb[s].r1 + 1.f, tl);
+					for (int i = 1; i < nc; i++)
+						rect(col, eb[s].r1 + i, col + 1.f, eb[s].r1 + i + 1.f, td);
+				}
+			}
+			if (E == 6) {
+				vec4 tp;
+				vec4_set(&tp, 140.f / 255.f, 106.f / 255.f, 140.f / 255.f, 1.f);
+				for (int s = 0; s < 2; s++)
+					if (eb[s].ok)
+						rect(eb[s].c0, eb[s].r1, eb[s].c1, eb[s].r1 + 1.f, tp);
+			}
+			if (E == 2) {
+				vec4 sl, sd;
+				vec4_set(&sl, 185.f / 255.f, 199.f / 255.f, 218.f / 255.f, 1.f);
+				vec4_set(&sd, 77.f / 255.f, 148.f / 255.f, 232.f / 255.f, 1.f);
+				int rr = -2 + ((int)(t * 2.f) % 2);
+				rect(7.f, (float)rr, 8.f, (float)(rr + 1), sl);
+				rect(7.f, (float)(rr + 1), 8.f, (float)(rr + 2), sd);
+				rect(7.f, (float)(rr + 2), 8.f, (float)(rr + 3), sd);
+			}
+			if (E == 4) {
+				vec4 red;
+				if ((int)(t * 4.f) % 2)
+					vec4_set(&red, 208.f / 255.f, 32.f / 255.f, 32.f / 255.f, 1.f);
+				else
+					vec4_set(&red, 255.f / 255.f, 59.f / 255.f, 59.f / 255.f, 1.f);
+				static const char *pat[5] = {"XX.XX", "X...X", ".....", "X...X", "XX.XX"};
+				for (int y = 0; y < 5; y++)
+					for (int x = 0; x < 5; x++)
+						if (pat[y][x] == 'X')
+							rect(7.f + x, -3.f + y, 8.f + x, -2.f + y, red);
+			}
+			if (E == 5) {
+				vec4 gl, gd;
+				vec4_set(&gl, 43.f / 255.f, 27.f / 255.f, 78.f / 255.f, 1.f);
+				vec4_set(&gd, 59.f / 255.f, 42.f / 255.f, 102.f / 255.f, 1.f);
+				rect(-1.f, -1.f, 9.f, 0.f, gl);
+				rect(-1.f, 0.f, 9.f, 1.f, gl);
+				int tt2 = (int)(t * 2.f);
+				for (int c = 0; c < 8; c += 2) {
+					int len = 1 + ((c * 7 + tt2) % 3);
+					for (int i = 1; i <= len; i++)
+						rect((float)c, (float)i, (float)(c + 1), (float)(i + 1), gd);
+				}
+			}
 		}
 
 		gs_matrix_pop();
@@ -1608,11 +1608,6 @@ void draw_scene(Avatar *a)
 		gs_effect_set_next_sampler(img_p, a->sampler);
 		while (gs_effect_loop(eff, "Draw"))
 			parts(1);
-	}
-
-	if (a->fx_type != 0) {
-		while (gs_effect_loop(solid, "Solid"))
-			fx_draw(a, cp);
 	}
 
 	gs_matrix_pop();
