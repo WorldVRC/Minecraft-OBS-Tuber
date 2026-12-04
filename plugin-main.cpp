@@ -99,6 +99,7 @@ struct Avatar {
 	Spring cape_spring;
 	uint32_t skin_width = 0;
 	uint32_t skin_height = 0;
+	std::vector<uint8_t> overlay_alpha;
 	bool img_loaded = false;
 	gs_texrender_t *render = nullptr;
 	gs_samplerstate_t *sampler = nullptr;
@@ -237,7 +238,7 @@ void load_skin(Avatar *a)
 
 	a->img_loaded = false;
 	a->skin_width = 0;
-	a->skin_height = 0;
+	a->skin_height = 0;	a->overlay_alpha.clear();
 	a->detected_slim = false;
 
 	if (a->skin_path.empty())
@@ -279,6 +280,16 @@ void load_skin(Avatar *a)
 
 	if (h >= w)
 		a->detected_slim = at(55.f, 25.f)[3] == 0;
+
+	// Keep a 64x64 alpha mask so transparent outer-layer texels do not
+	// generate geometry. Sampling the center also supports 128x128 skins.
+	a->overlay_alpha.assign(64 * 64, 0);
+	for (int py = 0; py < 64; ++py) {
+		for (int px = 0; px < 64; ++px) {
+			const uint8_t *sample = at(px + 0.5f, py + 0.5f);
+			a->overlay_alpha[(size_t)py * 64 + px] = sample[3];
+		}
+	}
 
 	obs_enter_graphics();
 	a->skin_texture = gs_texture_create_from_file(a->skin_path.c_str());
@@ -371,6 +382,88 @@ void emit_box(const TexInfo &t, float ux, float uy, float w, float h, float d, V
 	float lx = mirror ? ux : ux + d + w;
 	face({x0, y1, z0}, {x0, y1, z1}, {x0, y0, z1}, {x0, y0, z0}, rx, uy + d, d, h);
 	face({x1, y1, z1}, {x1, y1, z0}, {x1, y0, z0}, {x1, y0, z1}, lx, uy + d, d, h);
+}
+
+// A single visible outer-layer texel becomes a small textured voxel. All six
+// faces sample the center of the same skin texel, so its color wraps around
+// the raised pixel instead of remaining a flat polygon.
+void emit_skin_voxel(const TexInfo &t, int px, int py, float x0, float x1,
+		     float y0, float y1, float z0, float z1)
+{
+	float u = (px + 0.5f) * t.k / t.w;
+	float v = (py + 0.5f) * t.k / t.h;
+	auto q = [&](V3 a, V3 b, V3 c, V3 d) { emit_quad(a, b, c, d, u, v, u, v); };
+	q({x0,y1,z1}, {x1,y1,z1}, {x1,y0,z1}, {x0,y0,z1});
+	q({x1,y1,z0}, {x0,y1,z0}, {x0,y0,z0}, {x1,y0,z0});
+	q({x0,y1,z0}, {x1,y1,z0}, {x1,y1,z1}, {x0,y1,z1});
+	q({x0,y0,z0}, {x1,y0,z0}, {x1,y0,z1}, {x0,y0,z1});
+	q({x0,y1,z0}, {x0,y1,z1}, {x0,y0,z1}, {x0,y0,z0});
+	q({x1,y1,z1}, {x1,y1,z0}, {x1,y0,z0}, {x1,y0,z1});
+}
+
+void emit_voxel_box(const TexInfo &t, const std::vector<uint8_t> &alpha,
+		    float ux, float uy, float w, float h, float d, V3 c,
+		    float inflation, float depth, bool mirror)
+{
+	const float hx = w * 0.5f + inflation;
+	const float hy = h * 0.5f + inflation;
+	const float hz = d * 0.5f + inflation;
+	const float x0 = c.x - hx, x1 = c.x + hx;
+	const float y0 = c.y - hy, y1 = c.y + hy;
+	const float z0 = c.z - hz, z1 = c.z + hz;
+	auto visible = [&](int x, int y) {
+		return x >= 0 && x < 64 && y >= 0 && y < 64 &&
+		       alpha.size() == 4096 && alpha[(size_t)y * 64 + x] > 0;
+	};
+	auto tex_x = [&](int start, int count, int col) {
+		return start + (mirror ? count - 1 - col : col);
+	};
+	const float thick = std::max(0.05f, depth);
+	const float sx = (x1 - x0) / w;
+	const float step_y = (y1 - y0) / h;
+	const float sz = (z1 - z0) / d;
+
+	// Front and back faces: UV rows run from the top of the part downward.
+	for (int row = 0; row < (int)h; ++row) for (int col = 0; col < (int)w; ++col) {
+		int fy = (int)uy + (int)d + row;
+		int fx = tex_x((int)ux + (int)d, (int)w, col);
+		float xa = x0 + col * sx, xb = x0 + (col + 1) * sx;
+		float ya = y1 - (row + 1) * step_y, yb = y1 - row * step_y;
+		if (visible(fx, fy))
+			emit_skin_voxel(t, fx, fy, xa, xb, ya, yb, z1, z1 + thick);
+		int by = fy;
+		int bx = tex_x((int)(ux + d + w + d), (int)w, col);
+		if (visible(bx, by))
+			emit_skin_voxel(t, bx, by, x1 - (col + 1) * sx, x1 - col * sx, ya, yb, z0 - thick, z0);
+	}
+
+	// Top and bottom faces: UV rows run from the rear edge toward the front.
+	for (int row = 0; row < (int)d; ++row) for (int col = 0; col < (int)w; ++col) {
+		int tx = tex_x((int)ux + (int)d, (int)w, col);
+		int ty = (int)uy + row;
+		float xa = x0 + col * sx, xb = x0 + (col + 1) * sx;
+		float za = z0 + row * sz, zb = z0 + (row + 1) * sz;
+		if (visible(tx, ty))
+			emit_skin_voxel(t, tx, ty, xa, xb, y1, y1 + thick, za, zb);
+		int bx = tex_x((int)(ux + d + w), (int)w, col);
+		if (visible(bx, ty))
+			emit_skin_voxel(t, bx, ty, xa, xb, y0 - thick, y0, za, zb);
+	}
+
+	// Character-left and character-right side faces.
+	const int right_u = mirror ? (int)(ux + d + w) : (int)ux;
+	const int left_u = mirror ? (int)ux : (int)(ux + d + w);
+	for (int row = 0; row < (int)h; ++row) for (int col = 0; col < (int)d; ++col) {
+		int sy = (int)uy + (int)d + row;
+		float ya = y1 - (row + 1) * step_y, yb = y1 - row * step_y;
+		float za = z0 + col * sz, zb = z0 + (col + 1) * sz;
+		int lx = tex_x(right_u, (int)d, col);
+		if (visible(lx, sy))
+			emit_skin_voxel(t, lx, sy, x0 - thick, x0, ya, yb, za, zb);
+		int rx = tex_x(left_u, (int)d, col);
+		if (visible(rx, sy))
+			emit_skin_voxel(t, rx, sy, x1, x1 + thick, ya, yb, z1 - (col + 1) * sz, z1 - col * sz);
+	}
 }
 
 void solid_rect(gs_eparam_t *cp, const vec4 &col, float x0, float yt, float x1, float yb, float z)
@@ -1119,7 +1212,6 @@ void draw_scene(Avatar *a)
 	gs_matrix_identity();
 	gs_matrix_translate3f(0.f, 0.f, -dist);
 	gs_matrix_rotaa4f(1.f, 0.f, 0.f, a->cam_pitch * kPi / 180.f);
-	gs_matrix_rotaa4f(0.f, 1.f, 0.f, a->yaw_eff * kPi / 180.f);
 	gs_matrix_translate3f(0.f, -16.f + 0.5f * P.drop, 0.f);
 
 	auto root_in = [&]() {
@@ -1128,6 +1220,7 @@ void draw_scene(Avatar *a)
 		float offset_y = a->position_y * view_half_height(a) / 100.f;
 		gs_matrix_translate3f(offset_x + a->sway_x, offset_y + body_y, 0.f);
 		gs_matrix_translate3f(0.f, 12.f, 0.f);
+		gs_matrix_rotaa4f(0.f, 1.f, 0.f, a->yaw_eff * kPi / 180.f);
 		gs_matrix_rotaa4f(0.f, 0.f, 1.f, a->sway_roll);
 		gs_matrix_translate3f(0.f, -12.f, 0.f);
 	};
@@ -1145,10 +1238,14 @@ void draw_scene(Avatar *a)
 		gs_matrix_rotaa4f(0.f, 0.f, 1.f, head_roll);
 	};
 
-	auto box = [&](float ux, float uy, float w, float h, float d, float cx, float cy, float cz, float inf, bool mir) {
+	auto box = [&](float ux, float uy, float w, float h, float d, float cx, float cy, float cz, float inf, bool mir, bool voxel) {
 		gs_render_start(true);
-		emit_box(ti, ux, uy, w, h, d, {cx, cy, cz}, inf, mir);
+		if (voxel)
+			emit_voxel_box(ti, a->overlay_alpha, ux, uy, w, h, d, {cx, cy, cz}, inf, a->layer_depth, mir);
+		else
+			emit_box(ti, ux, uy, w, h, d, {cx, cy, cz}, inf, mir);
 		gs_vertbuffer_t *vb = gs_render_save();
+		if (!vb) return;
 		gs_load_vertexbuffer(vb);
 		gs_draw(GS_TRIS, 0, 0);
 		gs_vertexbuffer_destroy(vb);
@@ -1160,7 +1257,7 @@ void draw_scene(Avatar *a)
 	gs_effect_set_next_sampler(img_p, a->sampler);
 
 	auto parts = [&](int ov) {
-		float inf = ov ? a->layer_depth : 0.f;
+		float inf = ov ? 0.25f : 0.f;
 		float uo = ov ? 16.f : 0.f;
 		root_in();
 
@@ -1168,37 +1265,37 @@ void draw_scene(Avatar *a)
 		gs_matrix_translate3f(-2.f, 12.f, 0.f);
 		gs_matrix_rotaa4f(0.f, 1.f, 0.f, -P.legy);
 		gs_matrix_rotaa4f(1.f, 0.f, 0.f, P.legx);
-		box(0, 16 + uo, 4, 12, 4, 0, -6, 0, inf, false);
+		box(0, 16 + uo, 4, 12, 4, 0, -6, 0, inf, false, ov != 0);
 		gs_matrix_pop();
 
 		gs_matrix_push();
 		gs_matrix_translate3f(2.f, 12.f, 0.f);
 		gs_matrix_rotaa4f(0.f, 1.f, 0.f, P.legy);
 		gs_matrix_rotaa4f(1.f, 0.f, 0.f, P.legx);
-		if (modern) box(ov ? 0 : 16, 48, 4, 12, 4, 0, -6, 0, inf, false);
-		else box(0, 16, 4, 12, 4, 0, -6, 0, inf, true);
+		if (modern) box(ov ? 0 : 16, 48, 4, 12, 4, 0, -6, 0, inf, false, ov != 0);
+		else box(0, 16, 4, 12, 4, 0, -6, 0, inf, true, ov != 0);
 		gs_matrix_pop();
 
 		upper_in();
-		box(16, 16 + uo, 8, 12, 4, 0, 18, 0, inf, false);
+		box(16, 16 + uo, 8, 12, 4, 0, 18, 0, inf, false, ov != 0);
 
 		gs_matrix_push();
 		gs_matrix_translate3f(-4.f - aw / 2.f, 24.f, 0.f);
 		gs_matrix_rotaa4f(1.f, 0.f, 0.f, rarm);
 		gs_matrix_rotaa4f(0.f, 0.f, 1.f, P.arz + 0.03f);
-		box(40, 16 + uo, aw, 12, 4, 0, -6, 0, inf, false);
+		box(40, 16 + uo, aw, 12, 4, 0, -6, 0, inf, false, ov != 0);
 		gs_matrix_pop();
 
 		gs_matrix_push();
 		gs_matrix_translate3f(4.f + aw / 2.f, 24.f, 0.f);
 		gs_matrix_rotaa4f(1.f, 0.f, 0.f, larm);
 		gs_matrix_rotaa4f(0.f, 0.f, 1.f, P.alz - 0.03f);
-		if (modern) box(ov ? 48 : 32, 48, aw, 12, 4, 0, -6, 0, inf, false);
-		else box(40, 16, aw, 12, 4, 0, -6, 0, inf, true);
+		if (modern) box(ov ? 48 : 32, 48, aw, 12, 4, 0, -6, 0, inf, false, ov != 0);
+		else box(40, 16, aw, 12, 4, 0, -6, 0, inf, true, ov != 0);
 		gs_matrix_pop();
 
 		head_in();
-		box(ov ? 32 : 0, 0, 8, 8, 8, 0, 4, 0, ov ? a->layer_depth : 0.f, false);
+		box(ov ? 32 : 0, 0, 8, 8, 8, 0, 4, 0, ov ? 0.5f : 0.f, false, ov != 0);
 		gs_matrix_pop();
 
 		gs_matrix_pop();
@@ -1446,10 +1543,21 @@ void draw_scene(Avatar *a)
 		gs_matrix_pop();
 	}
 
-	if (modern && a->skin_layers) {
+	if (a->skin_layers) {
 		gs_effect_set_texture(img_p, a->skin_texture);
 		gs_effect_set_next_sampler(img_p, a->sampler);
-		while (gs_effect_loop(eff, "Draw")) parts(1);
+		while (gs_effect_loop(eff, "Draw")) {
+			if (modern) {
+				parts(1);
+			} else {
+				// Legacy 64x32 skins only contain the hat/ head overlay.
+				root_in();
+				head_in();
+				box(32, 0, 8, 8, 8, 0, 4, 0, 0.5f, false, true);
+				gs_matrix_pop();
+				gs_matrix_pop();
+			}
+		}
 	}
 
 	/* Cape is a separate textured surface attached behind the shoulders. */
@@ -1497,7 +1605,6 @@ void draw_scene(Avatar *a)
 	/* Draw particles on a camera-facing plane spanning the visible canvas. */
 	gs_matrix_push();
 	gs_matrix_translate3f(0.f, 16.f - 0.5f * P.drop, 0.f);
-	gs_matrix_rotaa4f(0.f, 1.f, 0.f, -a->yaw_eff * kPi / 180.f);
 	gs_matrix_rotaa4f(1.f, 0.f, 0.f, -a->cam_pitch * kPi / 180.f);
 	gs_effect_t *fxeff = obs_get_base_effect(OBS_EFFECT_DEFAULT);
 	gs_eparam_t *fximage = gs_effect_get_param_by_name(fxeff, "image");
