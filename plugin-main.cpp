@@ -94,7 +94,7 @@ struct Avatar {
 	gs_texture_t *cape_texture = nullptr;
 	bool show_outer_layer = true;
 	bool skin_layers = true;
-	float layer_depth = 0.4f;
+	float layer_depth = 0.6f;
 	bool cape_enabled = true;
 	float cape_strength = 1.0f;
 	Spring cape_spring;
@@ -887,7 +887,7 @@ void sa_defaults(obs_data_t *s)
 	obs_data_set_default_double(s, "fx_wind", 0.0);
 	obs_data_set_default_bool(s, "show_outer_layer", true);
 	obs_data_set_default_bool(s, "skin_layers", true);
-	obs_data_set_default_double(s, "layer_depth", 0.4);
+	obs_data_set_default_double(s, "layer_depth", 0.6);
 	obs_data_set_default_string(s, "cape_path", "");
 	obs_data_set_default_bool(s, "cape_enabled", true);
 	obs_data_set_default_double(s, "cape_strength", 1.0);
