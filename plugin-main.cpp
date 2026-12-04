@@ -11,6 +11,7 @@
 #include <cstring>
 #include <random>
 #include <string>
+#include <vector>
 
 OBS_DECLARE_MODULE()
 
@@ -24,6 +25,11 @@ float rnd(float a, float b)
 	return std::uniform_real_distribution<float>(a, b)(g_rng);
 }
 
+float nz(float t, float s)
+{
+	return (std::sin(t + s) + 0.6f * std::sin(t * 2.31f + s * 1.7f) + 0.3f * std::sin(t * 3.73f + s * 2.9f)) / 1.9f;
+}
+
 struct V3 {
 	float x, y, z;
 };
@@ -31,6 +37,41 @@ struct V3 {
 struct TexInfo {
 	float w, h, k;
 };
+
+struct Spring {
+	float x = 0.f;
+	float v = 0.f;
+	void step(float target, float k, float d, float dt)
+	{
+		float a = k * (target - x) - d * v;
+		v += a * dt;
+		x += v * dt;
+	}
+};
+
+struct Pose {
+	float lean, drop, lift, hp, hy, hr, arx, arz, alx, alz, legx, legy;
+};
+
+struct Particle {
+	float x, y, z, vx, vy, vz, life, maxlife, seed, size;
+	int ci;
+};
+
+const int kEyeTypeCount = 7;
+const int kPoseCount = 12;
+const int kExprCount = 8;
+const int kViewCount = 5;
+const int kFxCount = 11;
+
+const char *kDefaultMap = "........\n"
+			  "........\n"
+			  "........\n"
+			  "........\n"
+			  ".17..82.\n"
+			  "........\n"
+			  "..5555..\n"
+			  "...66...";
 
 struct Avatar {
 	obs_source_t *self = nullptr;
@@ -43,6 +84,7 @@ struct Avatar {
 	gs_texrender_t *render = nullptr;
 	gs_samplerstate_t *sampler = nullptr;
 	float tone[3] = {0.8f, 0.6f, 0.5f};
+	float facepx[8][8][3];
 	bool detected_slim = false;
 
 	uint32_t width = 800;
@@ -52,18 +94,22 @@ struct Avatar {
 	float cam_yaw = 20.f;
 	float cam_pitch = 15.f;
 	float cam_zoom = 1.f;
+	int view_preset = 0;
 	int arm_mode = 0;
+	int pose = 0;
+	int expression = 0;
+	bool sitting = false;
+
+	int face_mode = 0;
+	uint8_t fmap[8][8];
 	int eye_type = 0;
 	int eye_row = 4;
 	int eye_inset = 1;
 	int eye_w = 2;
 	int eye_h = 2;
 	bool guides = false;
-	float mouth_h = 1.5f;
 	uint32_t eye_color = 0xFF181818;
 	uint32_t blink_color = 0xFF181818;
-	bool sitting = false;
-	float sit = 0.f;
 	bool blink_on = true;
 	float blink_min = 2.f;
 	float blink_max = 6.f;
@@ -74,13 +120,25 @@ struct Avatar {
 	int mouth_row = 6;
 	int mouth_open_mode = 1;
 	float mouth_offset = 0.5f;
+	float mouth_h = 1.5f;
 	uint32_t mouth_color = 0xFF101028;
 	float sway = 1.f;
 	float bounce = 1.f;
 
+	int fx_type = 0;
+	float fx_density = 1.f;
+	float fx_speed = 1.f;
+	float fx_size = 1.f;
+	float fx_wind = 0.f;
+	std::vector<Particle> particles;
+	int fx_active = -1;
+	int fx_active_count = 0;
+
 	std::atomic<float> rms{0.f};
 	std::atomic<uint64_t> rms_time{0};
 	float open = 0.f;
+	float prev_open = 0.f;
+	float talk = 0.f;
 	float t = 0.f;
 	float blink_left = 0.f;
 	float next_blink = 3.f;
@@ -88,12 +146,26 @@ struct Avatar {
 	bool double_pending = false;
 	float retry = 0.f;
 
+	Pose cur;
+	Spring bob, nod, hy, hp, hr, armR, armL;
+	float yaw_eff = 20.f;
+	float sway_x = 0.f;
+	float sway_roll = 0.f;
+	float next_look = 1.f;
+	float look_yaw = 0.f;
+	float look_pitch = 0.f;
+	float look_roll = 0.f;
+	int gaze_x = 0;
+	int gaze_y = 0;
+	bool brow_up = false;
+
 	obs_hotkey_id hk_blink = OBS_INVALID_HOTKEY_ID;
 	obs_hotkey_id hk_eyes = OBS_INVALID_HOTKEY_ID;
 	obs_hotkey_id hk_sit = OBS_INVALID_HOTKEY_ID;
+	obs_hotkey_id hk_pose = OBS_INVALID_HOTKEY_ID;
+	obs_hotkey_id hk_expr = OBS_INVALID_HOTKEY_ID;
+	obs_hotkey_id hk_view = OBS_INVALID_HOTKEY_ID;
 };
-
-const int kEyeTypeCount = 7;
 
 void audio_cb(void *param, obs_source_t *, const struct audio_data *audio, bool muted)
 {
@@ -166,6 +238,14 @@ void load_skin(Avatar *a)
 		a->tone[0] = (bgr ? p[2] : p[0]) / 255.f;
 		a->tone[1] = p[1] / 255.f;
 		a->tone[2] = (bgr ? p[0] : p[2]) / 255.f;
+		for (int r = 0; r < 8; r++) {
+			for (int c = 0; c < 8; c++) {
+				const uint8_t *q = at(8.5f + c, 8.5f + r);
+				a->facepx[r][c][0] = (bgr ? q[2] : q[0]) / 255.f;
+				a->facepx[r][c][1] = q[1] / 255.f;
+				a->facepx[r][c][2] = (bgr ? q[0] : q[2]) / 255.f;
+			}
+		}
 		if (h >= w && a->img.format != GS_BGRX)
 			a->detected_slim = at(55.f, 25.f)[3] == 0;
 	}
@@ -173,6 +253,26 @@ void load_skin(Avatar *a)
 	obs_enter_graphics();
 	gs_image_file_init_texture(&a->img);
 	obs_leave_graphics();
+}
+
+void parse_face_map(Avatar *a, const std::string &txt)
+{
+	std::memset(a->fmap, 0, sizeof(a->fmap));
+	int r = 0, c = 0;
+	for (char ch : txt) {
+		if (ch == '\r')
+			continue;
+		if (ch == '\n') {
+			r++;
+			c = 0;
+			if (r >= 8)
+				break;
+			continue;
+		}
+		if (c < 8)
+			a->fmap[r][c] = (ch >= '1' && ch <= '8') ? (uint8_t)(ch - '0') : 0;
+		c++;
+	}
 }
 
 void start_blink(Avatar *a, bool allow_double)
@@ -246,6 +346,393 @@ void solid_rect(gs_eparam_t *cp, const vec4 &col, float x0, float yt, float x1, 
 	gs_vertexbuffer_destroy(vb);
 }
 
+struct CubeBatch {
+	std::vector<float> v[4][3];
+};
+
+void add_quad(CubeBatch &b, int ci, int shade, V3 p0, V3 p1, V3 p2, V3 p3)
+{
+	V3 ps[6] = {p0, p1, p2, p0, p2, p3};
+	std::vector<float> &out = b.v[ci][shade];
+	for (const V3 &p : ps) {
+		out.push_back(p.x);
+		out.push_back(p.y);
+		out.push_back(p.z);
+	}
+}
+
+void add_cube(CubeBatch &b, int ci, float cx, float cy, float cz, float hx, float hy, float hz)
+{
+	float x0 = cx - hx, x1 = cx + hx, y0 = cy - hy, y1 = cy + hy, z0 = cz - hz, z1 = cz + hz;
+	add_quad(b, ci, 0, {x0, y1, z0}, {x1, y1, z0}, {x1, y1, z1}, {x0, y1, z1});
+	add_quad(b, ci, 0, {x0, y1, z1}, {x1, y1, z1}, {x1, y0, z1}, {x0, y0, z1});
+	add_quad(b, ci, 1, {x0, y1, z0}, {x0, y1, z1}, {x0, y0, z1}, {x0, y0, z0});
+	add_quad(b, ci, 1, {x1, y1, z1}, {x1, y1, z0}, {x1, y0, z0}, {x1, y0, z1});
+	add_quad(b, ci, 2, {x0, y0, z1}, {x1, y0, z1}, {x1, y0, z0}, {x0, y0, z0});
+	add_quad(b, ci, 2, {x1, y1, z0}, {x0, y1, z0}, {x0, y0, z0}, {x1, y0, z0});
+}
+
+int fx_base_count(int type)
+{
+	static const int n[kFxCount] = {0, 200, 150, 70, 50, 70, 28, 36, 90, 14, 26};
+	return n[type];
+}
+
+int fx_palette(int type, vec4 *out)
+{
+	static const float pal[kFxCount][4][3] = {
+		{{0, 0, 0}, {0, 0, 0}, {0, 0, 0}, {0, 0, 0}},
+		{{0.62f, 0.76f, 1.f}, {0.45f, 0.62f, 0.95f}, {0.62f, 0.76f, 1.f}, {0.45f, 0.62f, 0.95f}},
+		{{1.f, 1.f, 1.f}, {0.82f, 0.9f, 1.f}, {1.f, 1.f, 1.f}, {0.82f, 0.9f, 1.f}},
+		{{1.f, 0.72f, 0.8f}, {1.f, 0.6f, 0.72f}, {1.f, 0.72f, 0.8f}, {1.f, 0.6f, 0.72f}},
+		{{0.85f, 0.4f, 0.1f}, {0.75f, 0.2f, 0.1f}, {0.9f, 0.65f, 0.15f}, {0.5f, 0.3f, 0.12f}},
+		{{1.f, 0.55f, 0.1f}, {1.f, 0.85f, 0.3f}, {1.f, 0.55f, 0.1f}, {1.f, 0.85f, 0.3f}},
+		{{0.85f, 1.f, 0.3f}, {0.6f, 1.f, 0.5f}, {0.85f, 1.f, 0.3f}, {0.6f, 1.f, 0.5f}},
+		{{0.65f, 0.9f, 1.f}, {0.8f, 0.95f, 1.f}, {0.65f, 0.9f, 1.f}, {0.8f, 0.95f, 1.f}},
+		{{1.f, 0.3f, 0.35f}, {1.f, 0.85f, 0.2f}, {0.3f, 0.6f, 1.f}, {0.4f, 0.9f, 0.5f}},
+		{{1.f, 0.25f, 0.4f}, {1.f, 0.5f, 0.65f}, {1.f, 0.25f, 0.4f}, {1.f, 0.5f, 0.65f}},
+		{{1.f, 1.f, 0.85f}, {1.f, 0.9f, 0.4f}, {1.f, 1.f, 0.85f}, {1.f, 0.9f, 0.4f}},
+	};
+	for (int i = 0; i < 4; i++)
+		vec4_set(&out[i], pal[type][i][0], pal[type][i][1], pal[type][i][2], 1.f);
+	return (type == 4 || type == 8) ? 4 : 2;
+}
+
+void fx_spawn(Avatar *a, Particle &p, bool initial)
+{
+	int ty = a->fx_type;
+	p.seed = rnd(0.f, 100.f);
+	p.ci = (int)rnd(0.f, 3.99f);
+	p.life = p.maxlife = 1e9f;
+	p.vx = p.vy = p.vz = 0.f;
+	p.size = rnd(0.75f, 1.25f);
+	p.x = rnd(-26.f, 26.f);
+	p.z = rnd(-16.f, 8.f);
+	switch (ty) {
+	case 1:
+		p.y = initial ? rnd(-4.f, 60.f) : 62.f;
+		p.vy = -rnd(55.f, 80.f);
+		break;
+	case 2:
+		p.y = initial ? rnd(-4.f, 60.f) : 62.f;
+		p.vy = -rnd(6.f, 11.f);
+		break;
+	case 3:
+	case 4:
+		p.y = initial ? rnd(-4.f, 60.f) : 62.f;
+		p.vy = -rnd(4.f, 8.f);
+		break;
+	case 5:
+		p.x = rnd(-16.f, 16.f);
+		p.z = rnd(-10.f, 8.f);
+		p.y = initial ? rnd(-2.f, 40.f) : rnd(-2.f, 6.f);
+		p.vy = rnd(6.f, 14.f);
+		p.life = p.maxlife = rnd(2.5f, 5.f);
+		if (initial)
+			p.life *= rnd(0.1f, 1.f);
+		break;
+	case 6:
+		p.x = rnd(-22.f, 22.f);
+		p.y = rnd(2.f, 44.f);
+		p.z = rnd(-14.f, 8.f);
+		break;
+	case 7:
+		p.x = rnd(-18.f, 18.f);
+		p.z = rnd(-10.f, 8.f);
+		p.y = initial ? rnd(-2.f, 40.f) : rnd(-2.f, 4.f);
+		p.vy = rnd(3.f, 7.f);
+		p.life = p.maxlife = rnd(5.f, 9.f);
+		if (initial)
+			p.life *= rnd(0.1f, 1.f);
+		break;
+	case 8:
+		p.y = initial ? rnd(-4.f, 60.f) : 62.f;
+		p.vy = -rnd(10.f, 18.f);
+		break;
+	case 9:
+		p.x = rnd(-12.f, 12.f);
+		p.y = rnd(10.f, 34.f);
+		p.z = rnd(0.f, 10.f);
+		p.vy = rnd(4.f, 8.f);
+		p.life = p.maxlife = rnd(2.5f, 4.f);
+		if (initial)
+			p.life *= rnd(0.05f, 1.f);
+		break;
+	case 10:
+		p.x = rnd(-14.f, 14.f);
+		p.y = rnd(4.f, 40.f);
+		p.z = rnd(-4.f, 10.f);
+		p.vy = rnd(0.5f, 2.f);
+		p.life = p.maxlife = rnd(1.2f, 2.6f);
+		if (initial)
+			p.life *= rnd(0.05f, 1.f);
+		break;
+	default:
+		break;
+	}
+}
+
+void fx_update(Avatar *a, float dt)
+{
+	int want = a->fx_type == 0 ? 0 : (int)(fx_base_count(a->fx_type) * a->fx_density);
+	if (a->fx_type != a->fx_active || want != a->fx_active_count) {
+		a->fx_active = a->fx_type;
+		a->fx_active_count = want;
+		a->particles.assign((size_t)want, Particle{});
+		for (Particle &p : a->particles)
+			fx_spawn(a, p, true);
+	}
+	float d = dt * a->fx_speed;
+	float w = a->fx_wind;
+	float t = a->t;
+	for (Particle &p : a->particles) {
+		switch (a->fx_type) {
+		case 1:
+			p.y += p.vy * d;
+			p.x += w * 20.f * d;
+			if (p.y < -4.f)
+				fx_spawn(a, p, false);
+			break;
+		case 2:
+			p.y += p.vy * d;
+			p.x += (std::sin(t * 1.3f + p.seed) * 2.2f + w * 9.f) * d;
+			p.z += std::cos(t * 0.9f + p.seed) * 1.2f * d;
+			if (p.y < -4.f)
+				fx_spawn(a, p, false);
+			break;
+		case 3:
+		case 4:
+			p.y += p.vy * d;
+			p.x += (std::sin(t * 2.f + p.seed) * 4.f + w * 11.f) * d;
+			p.z += std::cos(t * 1.6f + p.seed) * 2.f * d;
+			if (p.y < -4.f)
+				fx_spawn(a, p, false);
+			break;
+		case 5:
+			p.life -= d;
+			p.y += p.vy * d;
+			p.x += (std::sin(t * 3.f + p.seed) * 2.5f + w * 6.f) * d;
+			if (p.life <= 0.f)
+				fx_spawn(a, p, false);
+			break;
+		case 6:
+			p.x += (nz(t * 0.7f, p.seed) * 5.f + w * 3.f) * d;
+			p.y += nz(t * 0.6f, p.seed + 9.f) * 3.f * d;
+			p.z += nz(t * 0.5f, p.seed + 19.f) * 3.f * d;
+			p.y = std::clamp(p.y, 1.f, 48.f);
+			p.z = std::clamp(p.z, -16.f, 9.f);
+			break;
+		case 7:
+			p.life -= d;
+			p.y += p.vy * d;
+			p.x += (std::sin(t * 1.7f + p.seed) * 1.6f + w * 5.f) * d;
+			if (p.life <= 0.f)
+				fx_spawn(a, p, false);
+			break;
+		case 8:
+			p.y += p.vy * d;
+			p.x += (std::sin(t * 2.2f + p.seed) * 3.f + w * 10.f) * d;
+			p.z += std::cos(t * 1.8f + p.seed) * 2.f * d;
+			if (p.y < -4.f)
+				fx_spawn(a, p, false);
+			break;
+		case 9:
+			p.life -= d;
+			p.y += p.vy * d;
+			p.x += (std::sin(t * 2.f + p.seed) * 1.5f + w * 4.f) * d;
+			if (p.life <= 0.f)
+				fx_spawn(a, p, false);
+			break;
+		case 10:
+			p.life -= d;
+			p.y += p.vy * d;
+			if (p.life <= 0.f)
+				fx_spawn(a, p, false);
+			break;
+		default:
+			break;
+		}
+		if (p.x > 30.f)
+			p.x -= 60.f;
+		if (p.x < -30.f)
+			p.x += 60.f;
+	}
+}
+
+float fx_scale(const Avatar *a, const Particle &p)
+{
+	float f = p.maxlife > 1e8f ? 1.f : std::clamp(p.life / p.maxlife, 0.f, 1.f);
+	switch (a->fx_type) {
+	case 5:
+		return f;
+	case 6:
+		return 0.55f + 0.45f * std::sin(a->t * 2.6f + p.seed);
+	case 7:
+		return std::min(1.f, f * 10.f);
+	case 9:
+		return std::min(1.f, std::min((1.f - f) * 6.f, f * 4.f));
+	case 10:
+		return std::sin(kPi * (1.f - f)) * (0.65f + 0.35f * std::sin(a->t * 11.f + p.seed));
+	default:
+		return 1.f;
+	}
+}
+
+void fx_draw(Avatar *a, gs_eparam_t *cp)
+{
+	if (a->fx_type == 0 || a->particles.empty())
+		return;
+	CubeBatch b;
+	vec4 pal[4];
+	int pn = fx_palette(a->fx_type, pal);
+	float S = a->fx_size;
+	static const int heart[11][2] = {{-1, 2}, {1, 2}, {-2, 1}, {-1, 1}, {0, 1}, {1, 1},
+					 {2, 1},  {-1, 0}, {0, 0}, {1, 0}, {0, -1}};
+	static const int ring[8][2] = {{-1, 0}, {1, 0}, {0, -1}, {0, 1}, {-1, -1}, {1, -1}, {-1, 1}, {1, 1}};
+	static const int plus[5][2] = {{0, 0}, {-1, 0}, {1, 0}, {0, -1}, {0, 1}};
+
+	for (const Particle &p : a->particles) {
+		int ci = p.ci % pn;
+		float s = fx_scale(a, p) * p.size * S;
+		if (s <= 0.02f)
+			continue;
+		switch (a->fx_type) {
+		case 1:
+			add_cube(b, ci, p.x, p.y, p.z, 0.12f * S, 1.1f * S, 0.12f * S);
+			break;
+		case 2:
+			add_cube(b, ci, p.x, p.y, p.z, 0.35f * s, 0.35f * s, 0.35f * s);
+			break;
+		case 3:
+		case 4:
+			add_cube(b, ci, p.x, p.y, p.z, 0.55f * s, 0.1f * s, 0.4f * s);
+			break;
+		case 5:
+		case 6:
+			add_cube(b, ci, p.x, p.y, p.z, 0.3f * s, 0.3f * s, 0.3f * s);
+			break;
+		case 7:
+			for (const auto &o : ring)
+				add_cube(b, ci, p.x + o[0] * 0.55f * s, p.y + o[1] * 0.55f * s, p.z, 0.25f * s, 0.25f * s,
+					 0.25f * s);
+			break;
+		case 8:
+			add_cube(b, ci, p.x, p.y, p.z, 0.45f * s, 0.08f * s, 0.7f * s);
+			break;
+		case 9:
+			for (const auto &o : heart)
+				add_cube(b, ci, p.x + o[0] * 0.5f * s, p.y + o[1] * 0.5f * s, p.z, 0.25f * s, 0.25f * s,
+					 0.25f * s);
+			break;
+		case 10:
+			for (const auto &o : plus)
+				add_cube(b, ci, p.x + o[0] * 0.45f * s, p.y + o[1] * 0.45f * s, p.z, 0.2f * s, 0.2f * s,
+					 0.2f * s);
+			break;
+		default:
+			break;
+		}
+	}
+
+	static const float shade[3] = {1.f, 0.8f, 0.6f};
+	for (int ci = 0; ci < 4; ci++) {
+		for (int sh = 0; sh < 3; sh++) {
+			const std::vector<float> &v = b.v[ci][sh];
+			if (v.size() < 9)
+				continue;
+			vec4 col;
+			vec4_set(&col, pal[ci].x * shade[sh], pal[ci].y * shade[sh], pal[ci].z * shade[sh], 1.f);
+			gs_effect_set_vec4(cp, &col);
+			gs_effect_update_params(gs_get_effect());
+			gs_render_start(true);
+			for (size_t i = 0; i + 2 < v.size(); i += 3)
+				gs_vertex3f(v[i], v[i + 1], v[i + 2]);
+			gs_vertbuffer_t *vb = gs_render_save();
+			if (vb) {
+				gs_load_vertexbuffer(vb);
+				gs_draw(GS_TRIS, 0, 0);
+				gs_vertexbuffer_destroy(vb);
+			}
+		}
+	}
+}
+
+Pose pose_target(int idx, float t)
+{
+	Pose p;
+	std::memset(&p, 0, sizeof(p));
+	switch (idx) {
+	case 1:
+		p.drop = 10.f;
+		p.legx = -1.4137f;
+		p.legy = 0.314f;
+		p.arx = p.alx = -0.628f;
+		break;
+	case 2:
+		p.arx = -2.9f;
+		p.arz = -0.25f + std::sin(t * 8.f) * 0.35f;
+		p.hr = -0.08f;
+		break;
+	case 3:
+		p.arx = p.alx = -2.8f;
+		p.arz = -0.3f;
+		p.alz = 0.3f;
+		p.lift = std::fabs(std::sin(t * 6.f)) * 2.f;
+		break;
+	case 4:
+		p.arz = -0.5f;
+		p.alz = 0.5f;
+		p.arx = p.alx = -0.15f;
+		p.hr = 0.1f;
+		p.lift = 0.4f;
+		break;
+	case 5:
+		p.arz = -0.62f;
+		p.alz = 0.62f;
+		break;
+	case 6:
+		p.arx = p.alx = -0.95f;
+		p.arz = 0.75f;
+		p.alz = -0.75f;
+		break;
+	case 7:
+		p.arx = -2.0f;
+		p.arz = 0.4f;
+		p.hp = 0.1f;
+		p.hr = -0.12f;
+		p.lean = 0.05f;
+		break;
+	case 8:
+		p.lean = 0.2f;
+		p.hp = 0.5f;
+		p.hr = 0.1f;
+		p.arx = p.alx = -0.2f;
+		break;
+	case 9:
+		p.lean = 0.25f;
+		p.hp = -0.12f;
+		break;
+	case 10: {
+		float h = std::fabs(std::sin(t * 5.5f));
+		p.lift = h * 3.f;
+		p.arx = p.alx = -0.5f * h;
+		p.arz = -0.15f * h;
+		p.alz = 0.15f * h;
+		break;
+	}
+	case 11:
+		p.lift = 2.5f + std::sin(t * 2.f) * 0.8f;
+		p.legx = 0.15f;
+		p.arx = p.alx = -0.1f;
+		p.arz = -0.2f;
+		p.alz = 0.2f;
+		break;
+	default:
+		break;
+	}
+	return p;
+}
+
 const char *sa_name(void *)
 {
 	return "Minecraft Skin Avatar (3D)";
@@ -274,17 +761,22 @@ void sa_update(void *data, obs_data_t *s)
 	a->cam_yaw = (float)obs_data_get_double(s, "cam_yaw");
 	a->cam_pitch = (float)obs_data_get_double(s, "cam_pitch");
 	a->cam_zoom = (float)obs_data_get_double(s, "cam_zoom");
+	a->view_preset = (int)obs_data_get_int(s, "view_preset");
 	a->arm_mode = (int)obs_data_get_int(s, "arm_mode");
+	a->pose = (int)obs_data_get_int(s, "pose");
+	a->expression = (int)obs_data_get_int(s, "expression");
+	a->sitting = obs_data_get_bool(s, "sitting");
+
+	a->face_mode = (int)obs_data_get_int(s, "face_mode");
+	parse_face_map(a, obs_data_get_string(s, "face_map"));
 	a->eye_type = (int)obs_data_get_int(s, "eye_type");
 	a->eye_color = (uint32_t)obs_data_get_int(s, "eye_color");
 	a->blink_color = (uint32_t)obs_data_get_int(s, "blink_color");
-	a->sitting = obs_data_get_bool(s, "sitting");
 	a->eye_row = (int)obs_data_get_int(s, "eye_row");
 	a->eye_inset = (int)obs_data_get_int(s, "eye_inset");
 	a->eye_w = (int)obs_data_get_int(s, "eye_w");
 	a->eye_h = (int)obs_data_get_int(s, "eye_h");
 	a->guides = obs_data_get_bool(s, "guides");
-	a->mouth_h = (float)obs_data_get_double(s, "mouth_h");
 	a->blink_on = obs_data_get_bool(s, "blink_on");
 	a->blink_min = (float)obs_data_get_double(s, "blink_min");
 	a->blink_max = std::max(a->blink_min, (float)obs_data_get_double(s, "blink_max"));
@@ -295,9 +787,16 @@ void sa_update(void *data, obs_data_t *s)
 	a->mouth_row = (int)obs_data_get_int(s, "mouth_row");
 	a->mouth_open_mode = (int)obs_data_get_int(s, "mouth_open_mode");
 	a->mouth_offset = (float)obs_data_get_double(s, "mouth_offset");
+	a->mouth_h = (float)obs_data_get_double(s, "mouth_h");
 	a->mouth_color = (uint32_t)obs_data_get_int(s, "mouth_color");
 	a->sway = (float)obs_data_get_double(s, "sway");
 	a->bounce = (float)obs_data_get_double(s, "bounce");
+
+	a->fx_type = (int)obs_data_get_int(s, "fx_type");
+	a->fx_density = (float)obs_data_get_double(s, "fx_density");
+	a->fx_speed = (float)obs_data_get_double(s, "fx_speed");
+	a->fx_size = (float)obs_data_get_double(s, "fx_size");
+	a->fx_wind = (float)obs_data_get_double(s, "fx_wind");
 }
 
 void sa_defaults(obs_data_t *s)
@@ -309,17 +808,21 @@ void sa_defaults(obs_data_t *s)
 	obs_data_set_default_double(s, "cam_yaw", 20.0);
 	obs_data_set_default_double(s, "cam_pitch", 15.0);
 	obs_data_set_default_double(s, "cam_zoom", 1.0);
+	obs_data_set_default_int(s, "view_preset", 0);
 	obs_data_set_default_int(s, "arm_mode", 0);
+	obs_data_set_default_int(s, "pose", 0);
+	obs_data_set_default_int(s, "expression", 0);
+	obs_data_set_default_bool(s, "sitting", false);
+	obs_data_set_default_int(s, "face_mode", 0);
+	obs_data_set_default_string(s, "face_map", kDefaultMap);
 	obs_data_set_default_int(s, "eye_type", 0);
 	obs_data_set_default_int(s, "eye_color", 0xFF181818);
 	obs_data_set_default_int(s, "blink_color", 0xFF181818);
-	obs_data_set_default_bool(s, "sitting", false);
 	obs_data_set_default_int(s, "eye_row", 4);
 	obs_data_set_default_int(s, "eye_inset", 1);
 	obs_data_set_default_int(s, "eye_w", 2);
 	obs_data_set_default_int(s, "eye_h", 2);
 	obs_data_set_default_bool(s, "guides", false);
-	obs_data_set_default_double(s, "mouth_h", 1.5);
 	obs_data_set_default_bool(s, "blink_on", true);
 	obs_data_set_default_double(s, "blink_min", 2.0);
 	obs_data_set_default_double(s, "blink_max", 6.0);
@@ -330,9 +833,15 @@ void sa_defaults(obs_data_t *s)
 	obs_data_set_default_int(s, "mouth_row", 6);
 	obs_data_set_default_int(s, "mouth_open_mode", 1);
 	obs_data_set_default_double(s, "mouth_offset", 0.5);
+	obs_data_set_default_double(s, "mouth_h", 1.5);
 	obs_data_set_default_int(s, "mouth_color", 0xFF101028);
 	obs_data_set_default_double(s, "sway", 1.0);
 	obs_data_set_default_double(s, "bounce", 1.0);
+	obs_data_set_default_int(s, "fx_type", 0);
+	obs_data_set_default_double(s, "fx_density", 1.0);
+	obs_data_set_default_double(s, "fx_speed", 1.0);
+	obs_data_set_default_double(s, "fx_size", 1.0);
+	obs_data_set_default_double(s, "fx_wind", 0.0);
 }
 
 bool add_audio_sources(void *param, obs_source_t *src)
@@ -359,6 +868,11 @@ obs_properties_t *sa_props(void *)
 
 	obs_properties_add_int(p, "width", "Canvas width", 100, 4096, 1);
 	obs_properties_add_int(p, "height", "Canvas height", 100, 4096, 1);
+
+	obs_property_t *vp = obs_properties_add_list(p, "view_preset", "View", OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_INT);
+	const char *vnames[kViewCount] = {"Custom (use Turn slider)", "Front", "Three-quarter", "Side", "Back"};
+	for (int i = 0; i < kViewCount; i++)
+		obs_property_list_add_int(vp, vnames[i], i);
 	obs_properties_add_float_slider(p, "cam_yaw", "Turn (degrees)", -90.0, 90.0, 1.0);
 	obs_properties_add_float_slider(p, "cam_pitch", "Tilt (degrees)", -30.0, 60.0, 1.0);
 	obs_properties_add_float_slider(p, "cam_zoom", "Zoom", 0.3, 4.0, 0.05);
@@ -369,17 +883,39 @@ obs_properties_t *sa_props(void *)
 	obs_property_list_add_int(arms, "Wide (Steve)", 1);
 	obs_property_list_add_int(arms, "Slim (Alex)", 2);
 
+	obs_properties_t *pg = obs_properties_create();
+	obs_property_t *po = obs_properties_add_list(pg, "pose", "Pose", OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_INT);
+	const char *pnames[kPoseCount] = {"Standing", "Sitting", "Wave", "Cheer", "Shrug", "Hands on hips",
+					  "Arms crossed", "Thinking", "Dozing", "Lean forward", "Hop", "Float"};
+	for (int i = 0; i < kPoseCount; i++)
+		obs_property_list_add_int(po, pnames[i], i);
+	obs_properties_add_bool(pg, "sitting", "Sitting (overrides pose)");
+	obs_property_t *ex = obs_properties_add_list(pg, "expression", "Expression", OBS_COMBO_TYPE_LIST,
+						     OBS_COMBO_FORMAT_INT);
+	const char *enames[kExprCount] = {"None", "Blush", "Sweat drop", "Tears", "Anger mark", "Gloom", "Tired", "Wink"};
+	for (int i = 0; i < kExprCount; i++)
+		obs_property_list_add_int(ex, enames[i], i);
+	obs_properties_add_group(p, "pose_group", "Pose and expression", OBS_GROUP_NORMAL, pg);
+
 	obs_properties_t *eyes = obs_properties_create();
-	obs_property_t *et = obs_properties_add_list(eyes, "eye_type", "Eye type", OBS_COMBO_TYPE_LIST,
+	obs_property_t *fm = obs_properties_add_list(eyes, "face_mode", "Face mode", OBS_COMBO_TYPE_LIST,
+						     OBS_COMBO_FORMAT_INT);
+	obs_property_list_add_int(fm, "Simple (eye type and sliders)", 0);
+	obs_property_list_add_int(fm, "Face map (8x8 grid below)", 1);
+	obs_property_t *mp = obs_properties_add_text(eyes, "face_map",
+						     "Face map: 1/2 eyes, 3/4 brows, 5 mouth, 6 wide mouth, 7/8 pupils (right/left), . empty",
+						     OBS_TEXT_MULTILINE);
+	obs_property_set_long_description(mp, "8 lines of 8 characters. Line 1 is the top row of the face. Use the guides checkbox to see it.");
+	obs_property_t *et = obs_properties_add_list(eyes, "eye_type", "Eye type (simple mode)", OBS_COMBO_TYPE_LIST,
 						     OBS_COMBO_FORMAT_INT);
 	const char *names[kEyeTypeCount] = {"Skin default", "Dots", "Wide", "Happy", "Sleepy", "X", "Line"};
 	for (int i = 0; i < kEyeTypeCount; i++)
 		obs_property_list_add_int(et, names[i], i);
 	obs_properties_add_color(eyes, "eye_color", "Eye color");
-	obs_properties_add_int_slider(eyes, "eye_row", "Eye row", 2, 6, 1);
-	obs_properties_add_int_slider(eyes, "eye_inset", "Eye inset (from side)", 0, 3, 1);
-	obs_properties_add_int_slider(eyes, "eye_w", "Eye width (pixels)", 1, 3, 1);
-	obs_properties_add_int_slider(eyes, "eye_h", "Eye height (pixels)", 1, 3, 1);
+	obs_properties_add_int_slider(eyes, "eye_row", "Eye row (simple mode)", 2, 6, 1);
+	obs_properties_add_int_slider(eyes, "eye_inset", "Eye inset (simple mode)", 0, 3, 1);
+	obs_properties_add_int_slider(eyes, "eye_w", "Eye width (simple mode)", 1, 3, 1);
+	obs_properties_add_int_slider(eyes, "eye_h", "Eye height (simple mode)", 1, 3, 1);
 	obs_properties_add_group(p, "eyes_group", "Eyes", OBS_GROUP_NORMAL, eyes);
 
 	obs_properties_t *blink = obs_properties_create();
@@ -393,23 +929,43 @@ obs_properties_t *sa_props(void *)
 
 	obs_properties_t *mouth = obs_properties_create();
 	obs_properties_add_bool(mouth, "mouth_on", "Open mouth when talking");
-	obs_properties_add_float_slider(mouth, "mouth_w", "Mouth width", 1.0, 6.0, 0.5);
-	obs_properties_add_int_slider(mouth, "mouth_row", "Mouth row", 4, 7, 1);
-	obs_property_t *om = obs_properties_add_list(mouth, "mouth_open_mode", "Open from",
+	obs_properties_add_float_slider(mouth, "mouth_w", "Mouth width (simple mode)", 1.0, 6.0, 0.5);
+	obs_properties_add_int_slider(mouth, "mouth_row", "Mouth row (simple mode)", 4, 7, 1);
+	obs_property_t *om = obs_properties_add_list(mouth, "mouth_open_mode", "Open from (simple mode)",
 						     OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_INT);
 	obs_property_list_add_int(om, "Top", 0);
 	obs_property_list_add_int(om, "Middle", 1);
 	obs_property_list_add_int(om, "Bottom", 2);
-	obs_properties_add_float_slider(mouth, "mouth_offset", "Vertical offset", -2.0, 2.0, 0.25);
-	obs_properties_add_float_slider(mouth, "mouth_h", "Mouth max height", 1.0, 3.0, 0.25);
+	obs_properties_add_float_slider(mouth, "mouth_offset", "Vertical offset (simple mode)", -2.0, 2.0, 0.25);
+	obs_properties_add_float_slider(mouth, "mouth_h", "Mouth max height (simple mode)", 1.0, 3.0, 0.25);
 	obs_properties_add_color(mouth, "mouth_color", "Mouth color");
 	obs_properties_add_group(p, "mouth_group", "Mouth", OBS_GROUP_NORMAL, mouth);
 
-	obs_properties_add_bool(p, "guides", "Show alignment guides (pink = eyes, cyan = mouth)");
-	obs_properties_add_bool(p, "sitting", "Sitting pose");
-	obs_properties_add_float_slider(p, "sway", "Head sway", 0.0, 3.0, 0.05);
-	obs_properties_add_float_slider(p, "bounce", "Talk bounce", 0.0, 3.0, 0.05);
+	obs_properties_add_bool(p, "guides", "Show alignment guides");
+
+	obs_properties_t *fx = obs_properties_create();
+	obs_property_t *ft = obs_properties_add_list(fx, "fx_type", "Effect", OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_INT);
+	const char *fnames[kFxCount] = {"None", "Rain", "Snow", "Sakura petals", "Autumn leaves", "Embers",
+					"Fireflies", "Bubbles", "Confetti", "Hearts", "Sparkles"};
+	for (int i = 0; i < kFxCount; i++)
+		obs_property_list_add_int(ft, fnames[i], i);
+	obs_properties_add_float_slider(fx, "fx_density", "Amount", 0.1, 2.5, 0.05);
+	obs_properties_add_float_slider(fx, "fx_speed", "Speed", 0.2, 3.0, 0.05);
+	obs_properties_add_float_slider(fx, "fx_size", "Size", 0.4, 3.0, 0.05);
+	obs_properties_add_float_slider(fx, "fx_wind", "Wind", -2.0, 2.0, 0.05);
+	obs_properties_add_group(p, "fx_group", "Particles", OBS_GROUP_NORMAL, fx);
+
+	obs_properties_add_float_slider(p, "sway", "Head sway and idle motion", 0.0, 3.0, 0.05);
+	obs_properties_add_float_slider(p, "bounce", "Talk reaction", 0.0, 3.0, 0.05);
 	return p;
+}
+
+void cycle_setting(Avatar *a, const char *key, int &field, int count)
+{
+	field = (field + 1) % count;
+	obs_data_t *st = obs_source_get_settings(a->self);
+	obs_data_set_int(st, key, field);
+	obs_data_release(st);
 }
 
 void hk_blink(void *data, obs_hotkey_id, obs_hotkey_t *, bool pressed)
@@ -420,13 +976,34 @@ void hk_blink(void *data, obs_hotkey_id, obs_hotkey_t *, bool pressed)
 
 void hk_eyes(void *data, obs_hotkey_id, obs_hotkey_t *, bool pressed)
 {
-	if (!pressed)
-		return;
-	Avatar *a = static_cast<Avatar *>(data);
-	a->eye_type = (a->eye_type + 1) % kEyeTypeCount;
-	obs_data_t *st = obs_source_get_settings(a->self);
-	obs_data_set_int(st, "eye_type", a->eye_type);
-	obs_data_release(st);
+	if (pressed) {
+		Avatar *a = static_cast<Avatar *>(data);
+		cycle_setting(a, "eye_type", a->eye_type, kEyeTypeCount);
+	}
+}
+
+void hk_pose(void *data, obs_hotkey_id, obs_hotkey_t *, bool pressed)
+{
+	if (pressed) {
+		Avatar *a = static_cast<Avatar *>(data);
+		cycle_setting(a, "pose", a->pose, kPoseCount);
+	}
+}
+
+void hk_expr(void *data, obs_hotkey_id, obs_hotkey_t *, bool pressed)
+{
+	if (pressed) {
+		Avatar *a = static_cast<Avatar *>(data);
+		cycle_setting(a, "expression", a->expression, kExprCount);
+	}
+}
+
+void hk_view(void *data, obs_hotkey_id, obs_hotkey_t *, bool pressed)
+{
+	if (pressed) {
+		Avatar *a = static_cast<Avatar *>(data);
+		cycle_setting(a, "view_preset", a->view_preset, kViewCount);
+	}
 }
 
 void hk_sit(void *data, obs_hotkey_id, obs_hotkey_t *, bool pressed)
@@ -444,6 +1021,9 @@ void *sa_create(obs_data_t *settings, obs_source_t *source)
 {
 	Avatar *a = new Avatar();
 	std::memset(&a->img, 0, sizeof(a->img));
+	std::memset(a->facepx, 0, sizeof(a->facepx));
+	std::memset(a->fmap, 0, sizeof(a->fmap));
+	std::memset(&a->cur, 0, sizeof(a->cur));
 	a->self = source;
 
 	obs_enter_graphics();
@@ -458,9 +1038,13 @@ void *sa_create(obs_data_t *settings, obs_source_t *source)
 	obs_leave_graphics();
 
 	sa_update(a, settings);
+	a->yaw_eff = a->cam_yaw;
 	a->hk_blink = obs_hotkey_register_source(source, "skin_avatar.blink", "Skin Avatar: Blink", hk_blink, a);
 	a->hk_eyes = obs_hotkey_register_source(source, "skin_avatar.eyes", "Skin Avatar: Next eye type", hk_eyes, a);
 	a->hk_sit = obs_hotkey_register_source(source, "skin_avatar.sit", "Skin Avatar: Toggle sitting", hk_sit, a);
+	a->hk_pose = obs_hotkey_register_source(source, "skin_avatar.pose", "Skin Avatar: Next pose", hk_pose, a);
+	a->hk_expr = obs_hotkey_register_source(source, "skin_avatar.expr", "Skin Avatar: Next expression", hk_expr, a);
+	a->hk_view = obs_hotkey_register_source(source, "skin_avatar.view", "Skin Avatar: Next view", hk_view, a);
 	return a;
 }
 
@@ -492,8 +1076,9 @@ uint32_t sa_height(void *data)
 void sa_tick(void *data, float dt)
 {
 	Avatar *a = static_cast<Avatar *>(data);
+	dt = std::min(dt, 0.05f);
 	a->t += dt;
-	a->sit += ((a->sitting ? 1.f : 0.f) - a->sit) * std::min(1.f, dt * 6.f);
+	float t = a->t;
 
 	if (!a->audio_src && !a->audio_name.empty()) {
 		a->retry -= dt;
@@ -530,7 +1115,71 @@ void sa_tick(void *data, float dt)
 		if (a->double_gap <= 0.f)
 			a->blink_left = a->blink_ms / 1000.f;
 	}
+
+	Pose tg = pose_target(a->sitting ? 1 : a->pose, t);
+	float kk = 1.f - std::exp(-dt * 7.f);
+	float *c = reinterpret_cast<float *>(&a->cur);
+	const float *g = reinterpret_cast<const float *>(&tg);
+	for (size_t i = 0; i < sizeof(Pose) / sizeof(float); i++)
+		c[i] += (g[i] - c[i]) * kk;
+
+	a->talk += (a->open - a->talk) * std::min(1.f, dt * 2.5f);
+	float onset = a->open - a->prev_open;
+	a->prev_open = a->open;
+	if (onset > 0.03f) {
+		float o = std::min(onset, 0.5f);
+		a->bob.v += o * 60.f * a->bounce;
+		a->nod.v += o * 3.f * a->bounce;
+		if (rnd(0.f, 1.f) < 0.5f)
+			a->armR.v -= o * 6.f * a->bounce;
+		else
+			a->armL.v -= o * 6.f * a->bounce;
+	}
+	a->bob.step(0.f, 110.f, 8.5f, dt);
+	a->nod.step(0.f, 80.f, 7.f, dt);
+	a->armR.step(a->talk * 0.35f * nz(t * 1.3f, 3.f) * a->bounce, 40.f, 7.f, dt);
+	a->armL.step(a->talk * 0.35f * nz(t * 1.1f, 7.f) * a->bounce, 40.f, 7.f, dt);
+
+	a->next_look -= dt;
+	if (a->next_look <= 0.f) {
+		a->next_look = rnd(1.5f, 4.f);
+		float r = rnd(0.f, 1.f);
+		if (r < 0.45f) {
+			a->gaze_x = 0;
+			a->gaze_y = 0;
+			a->look_yaw = rnd(-0.06f, 0.06f) * a->sway;
+			a->look_pitch = rnd(-0.03f, 0.04f) * a->sway;
+			a->look_roll = rnd(-0.04f, 0.04f) * a->sway;
+		} else {
+			a->gaze_x = r < 0.72f ? -1 : 1;
+			a->gaze_y = rnd(0.f, 1.f) < 0.3f ? (rnd(0.f, 1.f) < 0.5f ? -1 : 1) : 0;
+			a->look_yaw = a->gaze_x * rnd(0.08f, 0.22f) * a->sway;
+			a->look_pitch = a->gaze_y * 0.07f * a->sway;
+			a->look_roll = -a->gaze_x * 0.04f * a->sway;
+		}
+	}
+	a->hy.step(a->look_yaw + nz(t * 0.5f, 1.f) * 0.02f * a->sway, 28.f, 9.f, dt);
+	a->hp.step(a->look_pitch + nz(t * 0.45f, 4.f) * 0.015f * a->sway, 28.f, 9.f, dt);
+	a->hr.step(a->look_roll + nz(t * 0.4f, 8.f) * 0.012f * a->sway, 28.f, 9.f, dt);
+	a->sway_x = nz(t * 0.3f, 11.f) * 0.3f * a->sway;
+	a->sway_roll = nz(t * 0.27f, 5.f) * 0.02f * a->sway;
+
+	if (a->open > 0.75f)
+		a->brow_up = true;
+	else if (a->open < 0.45f)
+		a->brow_up = false;
+
+	static const float view_yaw[kViewCount] = {0.f, 0.f, 28.f, 90.f, 180.f};
+	float ty = a->view_preset == 0 ? a->cam_yaw : view_yaw[a->view_preset];
+	a->yaw_eff += (ty - a->yaw_eff) * (1.f - std::exp(-dt * 5.f));
+
+	fx_update(a, dt);
 }
+
+struct Box {
+	float c0 = 99.f, r0 = 99.f, c1 = -99.f, r1 = -99.f;
+	bool ok = false;
+};
 
 void draw_scene(Avatar *a)
 {
@@ -540,15 +1189,17 @@ void draw_scene(Avatar *a)
 	float aw = slim ? 3.f : 4.f;
 	float t = a->t;
 	float open = a->open;
+	const Pose &P = a->cur;
 
-	float sp = a->sit * a->sit * (3.f - 2.f * a->sit);
-	float jump = std::fabs(std::sin(t * 13.f)) * open * 1.2f * a->bounce * (1.f - 0.6f * sp);
-	float breathe = std::sin(t * 2.f) * 0.2f;
-	float head_yaw = (std::sin(t * 0.7f) * 0.07f + std::sin(t * 1.9f) * 0.02f) * a->sway;
-	float head_pitch = (std::sin(t * 1.1f) * 0.04f + open * 0.06f * std::sin(t * 9.f)) * a->sway;
-	float head_roll = std::sin(t * 0.5f) * 0.03f * a->sway;
-	float swing = std::sin(t * 8.f) * 0.18f * open * a->bounce;
+	float head_yaw = a->hy.x + P.hy;
+	float head_pitch = a->hp.x + a->nod.x + P.hp;
+	float head_roll = a->hr.x + P.hr;
+	float br = std::sin(t * 1.9f) * 0.12f;
+	float bob = std::clamp(a->bob.x, -1.5f, 3.f) * (1.f - 0.5f * P.drop / 10.f);
+	float body_y = P.lift + bob - P.drop;
 	float idle_arm = std::sin(t * 1.5f) * 0.03f;
+	float rarm = P.arx + a->armR.x + idle_arm;
+	float larm = P.alx + a->armL.x - idle_arm;
 
 	float aspect = (float)a->width / (float)a->height;
 	float dist = 46.f / std::max(0.1f, a->cam_zoom);
@@ -559,8 +1210,29 @@ void draw_scene(Avatar *a)
 	gs_matrix_identity();
 	gs_matrix_translate3f(0.f, 0.f, -dist);
 	gs_matrix_rotaa4f(1.f, 0.f, 0.f, a->cam_pitch * kPi / 180.f);
-	gs_matrix_rotaa4f(0.f, 1.f, 0.f, a->cam_yaw * kPi / 180.f);
-	gs_matrix_translate3f(0.f, -16.f + breathe + jump - 5.f * sp, 0.f);
+	gs_matrix_rotaa4f(0.f, 1.f, 0.f, a->yaw_eff * kPi / 180.f);
+	gs_matrix_translate3f(0.f, -16.f + 0.5f * P.drop, 0.f);
+
+	auto root_in = [&]() {
+		gs_matrix_push();
+		gs_matrix_translate3f(a->sway_x, body_y, 0.f);
+		gs_matrix_translate3f(0.f, 12.f, 0.f);
+		gs_matrix_rotaa4f(0.f, 0.f, 1.f, a->sway_roll);
+		gs_matrix_translate3f(0.f, -12.f, 0.f);
+	};
+	auto upper_in = [&]() {
+		gs_matrix_push();
+		gs_matrix_translate3f(0.f, 12.f + br, 0.f);
+		gs_matrix_rotaa4f(1.f, 0.f, 0.f, P.lean);
+		gs_matrix_translate3f(0.f, -12.f, 0.f);
+	};
+	auto head_in = [&]() {
+		gs_matrix_push();
+		gs_matrix_translate3f(0.f, 24.f, 0.f);
+		gs_matrix_rotaa4f(0.f, 1.f, 0.f, head_yaw);
+		gs_matrix_rotaa4f(1.f, 0.f, 0.f, head_pitch);
+		gs_matrix_rotaa4f(0.f, 0.f, 1.f, head_roll);
+	};
 
 	auto box = [&](float ux, float uy, float w, float h, float d, float cx, float cy, float cz, float inf,
 		       bool mir) {
@@ -576,55 +1248,57 @@ void draw_scene(Avatar *a)
 	gs_eparam_t *img_p = gs_effect_get_param_by_name(eff, "image");
 	gs_effect_set_texture(img_p, a->img.texture);
 	gs_effect_set_next_sampler(img_p, a->sampler);
+
 	auto parts = [&](int ov) {
-		{
-			float inf = ov ? 0.25f : 0.f;
-			float uo = ov ? 16.f : 0.f;
+		float inf = ov ? 0.25f : 0.f;
+		float uo = ov ? 16.f : 0.f;
 
-			gs_matrix_push();
-			gs_matrix_translate3f(-2.f, 12.f, 0.f);
-			gs_matrix_rotaa4f(0.f, 1.f, 0.f, -0.314f * sp);
-			gs_matrix_rotaa4f(1.f, 0.f, 0.f, -1.4137f * sp);
-			box(0, 16 + uo, 4, 12, 4, 0, -6, 0, inf, false);
-			gs_matrix_pop();
+		root_in();
 
-			gs_matrix_push();
-			gs_matrix_translate3f(2.f, 12.f, 0.f);
-			gs_matrix_rotaa4f(0.f, 1.f, 0.f, 0.314f * sp);
-			gs_matrix_rotaa4f(1.f, 0.f, 0.f, -1.4137f * sp);
-			if (modern)
-				box(ov ? 0 : 16, 48, 4, 12, 4, 0, -6, 0, inf, false);
-			else
-				box(0, 16, 4, 12, 4, 0, -6, 0, inf, true);
-			gs_matrix_pop();
+		gs_matrix_push();
+		gs_matrix_translate3f(-2.f, 12.f, 0.f);
+		gs_matrix_rotaa4f(0.f, 1.f, 0.f, -P.legy);
+		gs_matrix_rotaa4f(1.f, 0.f, 0.f, P.legx);
+		box(0, 16 + uo, 4, 12, 4, 0, -6, 0, inf, false);
+		gs_matrix_pop();
 
-			box(16, 16 + uo, 8, 12, 4, 0, 18, 0, inf, false);
+		gs_matrix_push();
+		gs_matrix_translate3f(2.f, 12.f, 0.f);
+		gs_matrix_rotaa4f(0.f, 1.f, 0.f, P.legy);
+		gs_matrix_rotaa4f(1.f, 0.f, 0.f, P.legx);
+		if (modern)
+			box(ov ? 0 : 16, 48, 4, 12, 4, 0, -6, 0, inf, false);
+		else
+			box(0, 16, 4, 12, 4, 0, -6, 0, inf, true);
+		gs_matrix_pop();
 
-			gs_matrix_push();
-			gs_matrix_translate3f(-4.f - aw / 2.f, 24.f, 0.f);
-			gs_matrix_rotaa4f(1.f, 0.f, 0.f, -swing + idle_arm - 0.628f * sp);
-			gs_matrix_rotaa4f(0.f, 0.f, 1.f, 0.03f);
-			box(40, 16 + uo, aw, 12, 4, 0, -6, 0, inf, false);
-			gs_matrix_pop();
+		upper_in();
 
-			gs_matrix_push();
-			gs_matrix_translate3f(4.f + aw / 2.f, 24.f, 0.f);
-			gs_matrix_rotaa4f(1.f, 0.f, 0.f, swing - idle_arm - 0.628f * sp);
-			gs_matrix_rotaa4f(0.f, 0.f, 1.f, -0.03f);
-			if (modern)
-				box(ov ? 48 : 32, 48, aw, 12, 4, 0, -6, 0, inf, false);
-			else
-				box(40, 16, aw, 12, 4, 0, -6, 0, inf, true);
-			gs_matrix_pop();
+		box(16, 16 + uo, 8, 12, 4, 0, 18, 0, inf, false);
 
-			gs_matrix_push();
-			gs_matrix_translate3f(0.f, 24.f, 0.f);
-			gs_matrix_rotaa4f(0.f, 1.f, 0.f, head_yaw);
-			gs_matrix_rotaa4f(1.f, 0.f, 0.f, head_pitch);
-			gs_matrix_rotaa4f(0.f, 0.f, 1.f, head_roll);
-			box(ov ? 32 : 0, 0, 8, 8, 8, 0, 4, 0, ov ? 0.5f : 0.f, false);
-			gs_matrix_pop();
-		}
+		gs_matrix_push();
+		gs_matrix_translate3f(-4.f - aw / 2.f, 24.f, 0.f);
+		gs_matrix_rotaa4f(1.f, 0.f, 0.f, rarm);
+		gs_matrix_rotaa4f(0.f, 0.f, 1.f, P.arz + 0.03f);
+		box(40, 16 + uo, aw, 12, 4, 0, -6, 0, inf, false);
+		gs_matrix_pop();
+
+		gs_matrix_push();
+		gs_matrix_translate3f(4.f + aw / 2.f, 24.f, 0.f);
+		gs_matrix_rotaa4f(1.f, 0.f, 0.f, larm);
+		gs_matrix_rotaa4f(0.f, 0.f, 1.f, P.alz - 0.03f);
+		if (modern)
+			box(ov ? 48 : 32, 48, aw, 12, 4, 0, -6, 0, inf, false);
+		else
+			box(40, 16, aw, 12, 4, 0, -6, 0, inf, true);
+		gs_matrix_pop();
+
+		head_in();
+		box(ov ? 32 : 0, 0, 8, 8, 8, 0, 4, 0, ov ? 0.5f : 0.f, false);
+		gs_matrix_pop();
+
+		gs_matrix_pop();
+		gs_matrix_pop();
 	};
 
 	while (gs_effect_loop(eff, "Draw"))
@@ -640,109 +1314,292 @@ void draw_scene(Avatar *a)
 	bcol = color_from(a->blink_color);
 
 	while (gs_effect_loop(solid, "Solid")) {
-		gs_matrix_push();
-		gs_matrix_translate3f(0.f, 24.f, 0.f);
-		gs_matrix_rotaa4f(0.f, 1.f, 0.f, head_yaw);
-		gs_matrix_rotaa4f(1.f, 0.f, 0.f, head_pitch);
-		gs_matrix_rotaa4f(0.f, 0.f, 1.f, head_roll);
+		root_in();
+		upper_in();
+		head_in();
 
 		int n = 0;
+		auto rectz = [&](float c0, float r0, float c1, float r1, const vec4 &col, float z) {
+			solid_rect(cp, col, -4.f + c0, 8.f - r0, -4.f + c1, 8.f - r1, z + 0.002f * n++);
+		};
 		auto rect = [&](float c0, float r0, float c1, float r1, const vec4 &col) {
-			solid_rect(cp, col, -4.f + c0, 8.f - r0, -4.f + c1, 8.f - r1, 4.02f + 0.002f * n++);
+			rectz(c0, r0, c1, r1, col, 4.02f);
 		};
-
-		bool closed = a->blink_left > 0.f;
-		float ey = (float)a->eye_row;
-		float ew = (float)a->eye_w;
-		float eh = (float)a->eye_h;
-		float sx = ew / 2.f;
-		float sy = eh / 2.f;
-		for (int side = 0; side < 2; side++) {
-			float ex = side == 0 ? (float)a->eye_inset : 8.f - (float)a->eye_inset - ew;
-			auto er = [&](float x0, float y0, float x1, float y1, const vec4 &col) {
-				rect(ex + x0 * sx, ey + y0 * sy, ex + x1 * sx, ey + y1 * sy, col);
-			};
-			if (closed) {
-				rect(ex, ey, ex + ew, ey + eh, bcol);
-				continue;
-			}
-			if (a->eye_type != 0)
-				rect(ex, ey, ex + ew, ey + eh, tone);
-			switch (a->eye_type) {
-			case 1:
-				er(0.5f, 0.f, 1.5f, 2.f, ecol);
-				break;
-			case 2:
-				er(0.f, 0.f, 2.f, 2.f, white);
-				er(0.5f, 0.5f, 1.5f, 1.5f, ecol);
-				break;
-			case 3:
-				er(0.f, 0.5f, 2.f, 1.f, ecol);
-				er(0.f, 1.f, 0.5f, 1.5f, ecol);
-				er(1.5f, 1.f, 2.f, 1.5f, ecol);
-				break;
-			case 4:
-				er(0.f, 1.f, 2.f, 2.f, white);
-				er(0.5f, 1.f, 1.5f, 2.f, ecol);
-				er(0.f, 0.75f, 2.f, 1.f, ecol);
-				break;
-			case 5:
-				er(0.f, 0.f, 0.5f, 0.5f, ecol);
-				er(1.5f, 0.f, 2.f, 0.5f, ecol);
-				er(0.75f, 0.75f, 1.25f, 1.25f, ecol);
-				er(0.f, 1.5f, 0.5f, 2.f, ecol);
-				er(1.5f, 1.5f, 2.f, 2.f, ecol);
-				break;
-			case 6:
-				er(0.f, 1.f, 2.f, 1.5f, ecol);
-				break;
-			default:
-				break;
-			}
-		}
-
-		float mw = a->mouth_w;
-		float mx0 = 4.f - mw / 2.f;
-		float mbase = (float)a->mouth_row + a->mouth_offset;
-		float closed_h = 0.5f;
-
-		auto mouth_span = [&](float h, float &top, float &bot) {
-			switch (a->mouth_open_mode) {
-			case 0:
-				top = mbase;
-				bot = mbase + h;
-				break;
-			case 2:
-				top = mbase + closed_h - h;
-				bot = mbase + closed_h;
-				break;
-			default:
-				top = mbase + closed_h * 0.5f - h * 0.5f;
-				bot = mbase + closed_h * 0.5f + h * 0.5f;
-				break;
-			}
-			top = std::max(0.f, top);
-			bot = std::min(8.f, bot);
+		auto fcell = [&](int r, int c) {
+			vec4 v;
+			vec4_set(&v, a->facepx[r][c][0], a->facepx[r][c][1], a->facepx[r][c][2], 1.f);
+			return v;
 		};
+		auto cell = [&](int r, int c, const vec4 &col) { rect((float)c, (float)r, c + 1.f, r + 1.f, col); };
 
-		float mh = closed_h + open * (a->mouth_h - closed_h);
-		float mt, mb;
-		mouth_span(mh, mt, mb);
-		if (a->mouth_on && open > 0.1f)
-			rect(mx0, mt, mx0 + mw, mb, mcol);
+		int pose_now = a->sitting ? 1 : a->pose;
+		bool blink = a->blink_left > 0.f;
+		bool dozing = pose_now == 8;
+		bool cl[2] = {blink || dozing, blink || dozing || a->expression == 7};
+		Box eb[2];
 
-		if (a->guides) {
-			vec4 g1, g2;
-			vec4_set(&g1, 1.f, 0.f, 1.f, 0.55f);
-			vec4_set(&g2, 0.f, 1.f, 1.f, 0.55f);
+		if (a->face_mode == 1) {
+			const uint8_t(*m)[8] = a->fmap;
+			for (int r = 0; r < 8; r++) {
+				for (int c = 0; c < 8; c++) {
+					int f = m[r][c];
+					int side = (f == 1 || f == 7) ? 0 : ((f == 2 || f == 8) ? 1 : -1);
+					if (side >= 0) {
+						Box &b = eb[side];
+						b.c0 = std::min(b.c0, (float)c);
+						b.r0 = std::min(b.r0, (float)r);
+						b.c1 = std::max(b.c1, c + 1.f);
+						b.r1 = std::max(b.r1, r + 1.f);
+						b.ok = true;
+					}
+				}
+			}
+
+			for (int side = 0; side < 2; side++) {
+				int fe = side == 0 ? 1 : 2;
+				int fp = side == 0 ? 7 : 8;
+				if (cl[side]) {
+					for (int r = 0; r < 8; r++)
+						for (int c = 0; c < 8; c++)
+							if (m[r][c] == fe || m[r][c] == fp)
+								cell(r, c, bcol);
+					continue;
+				}
+				if (a->gaze_x == 0 && a->gaze_y == 0)
+					continue;
+				std::vector<std::pair<int, int>> pc;
+				for (int r = 0; r < 8; r++)
+					for (int c = 0; c < 8; c++)
+						if (m[r][c] == fp)
+							pc.push_back({r, c});
+				if (pc.empty())
+					continue;
+				auto inside = [&](int r, int c) {
+					return r >= 0 && r < 8 && c >= 0 && c < 8 && (m[r][c] == fe || m[r][c] == fp);
+				};
+				int cand[3][2] = {{a->gaze_x, a->gaze_y}, {a->gaze_x, 0}, {0, a->gaze_y}};
+				int sx = 0, sy = 0;
+				for (auto &cd : cand) {
+					bool ok = true;
+					for (auto &p : pc)
+						if (!inside(p.first + cd[1], p.second + cd[0])) {
+							ok = false;
+							break;
+						}
+					if (ok) {
+						sx = cd[0];
+						sy = cd[1];
+						break;
+					}
+				}
+				if (!sx && !sy)
+					continue;
+				vec4 wcol = tone;
+				for (int r = 0; r < 8; r++)
+					for (int c = 0; c < 8; c++)
+						if (m[r][c] == fe)
+							wcol = fcell(r, c);
+				for (auto &p : pc)
+					cell(p.first, p.second, wcol);
+				for (auto &p : pc)
+					cell(p.first + sy, p.second + sx, fcell(p.first, p.second));
+			}
+
+			if (a->brow_up) {
+				for (int r = 0; r < 8; r++)
+					for (int c = 0; c < 8; c++)
+						if (m[r][c] == 3 || m[r][c] == 4)
+							cell(r, c, r > 0 ? fcell(r - 1, c) : tone);
+				for (int r = 1; r < 8; r++)
+					for (int c = 0; c < 8; c++)
+						if (m[r][c] == 3 || m[r][c] == 4)
+							cell(r - 1, c, fcell(r, c));
+			}
+
+			if (a->mouth_on) {
+				vec4 tongue;
+				vec4_set(&tongue, 0.7f, 0.25f, 0.3f, 1.f);
+				if (open > 0.12f)
+					for (int r = 0; r < 8; r++)
+						for (int c = 0; c < 8; c++)
+							if (m[r][c] == 5)
+								cell(r, c, mcol);
+				if (open > 0.55f)
+					for (int r = 0; r < 8; r++)
+						for (int c = 0; c < 8; c++)
+							if (m[r][c] == 6)
+								cell(r, c, tongue);
+			}
+
+			if (a->guides) {
+				static const float gc[8][3] = {{1.f, 0.3f, 0.6f}, {0.3f, 0.6f, 1.f}, {1.f, 0.8f, 0.2f},
+							       {0.7f, 0.5f, 1.f}, {0.f, 1.f, 1.f},   {0.2f, 1.f, 0.4f},
+							       {1.f, 0.5f, 0.1f}, {0.4f, 0.9f, 1.f}};
+				for (int r = 0; r < 8; r++)
+					for (int c = 0; c < 8; c++)
+						if (m[r][c] >= 1 && m[r][c] <= 8) {
+							vec4 g;
+							int f = m[r][c] - 1;
+							vec4_set(&g, gc[f][0], gc[f][1], gc[f][2], 0.55f);
+							rectz((float)c, (float)r, c + 1.f, r + 1.f, g, 4.05f);
+						}
+			}
+		} else {
+			float ey = (float)a->eye_row;
+			float ew = (float)a->eye_w;
+			float eh = (float)a->eye_h;
+			float sx = ew / 2.f;
+			float sy = eh / 2.f;
 			for (int side = 0; side < 2; side++) {
 				float ex = side == 0 ? (float)a->eye_inset : 8.f - (float)a->eye_inset - ew;
-				rect(ex, ey, ex + ew, ey + eh, g1);
+				eb[side].c0 = ex;
+				eb[side].r0 = ey;
+				eb[side].c1 = ex + ew;
+				eb[side].r1 = ey + eh;
+				eb[side].ok = true;
+				auto er = [&](float x0, float y0, float x1, float y1, const vec4 &col) {
+					rect(ex + x0 * sx, ey + y0 * sy, ex + x1 * sx, ey + y1 * sy, col);
+				};
+				if (cl[side]) {
+					rect(ex, ey, ex + ew, ey + eh, bcol);
+					continue;
+				}
+				if (a->eye_type != 0)
+					rect(ex, ey, ex + ew, ey + eh, tone);
+				switch (a->eye_type) {
+				case 1:
+					er(0.5f, 0.f, 1.5f, 2.f, ecol);
+					break;
+				case 2:
+					er(0.f, 0.f, 2.f, 2.f, white);
+					er(0.5f, 0.5f, 1.5f, 1.5f, ecol);
+					break;
+				case 3:
+					er(0.f, 0.5f, 2.f, 1.f, ecol);
+					er(0.f, 1.f, 0.5f, 1.5f, ecol);
+					er(1.5f, 1.f, 2.f, 1.5f, ecol);
+					break;
+				case 4:
+					er(0.f, 1.f, 2.f, 2.f, white);
+					er(0.5f, 1.f, 1.5f, 2.f, ecol);
+					er(0.f, 0.75f, 2.f, 1.f, ecol);
+					break;
+				case 5:
+					er(0.f, 0.f, 0.5f, 0.5f, ecol);
+					er(1.5f, 0.f, 2.f, 0.5f, ecol);
+					er(0.75f, 0.75f, 1.25f, 1.25f, ecol);
+					er(0.f, 1.5f, 0.5f, 2.f, ecol);
+					er(1.5f, 1.5f, 2.f, 2.f, ecol);
+					break;
+				case 6:
+					er(0.f, 1.f, 2.f, 1.5f, ecol);
+					break;
+				default:
+					break;
+				}
 			}
-			float gt, gb;
-			mouth_span(a->mouth_h, gt, gb);
-			rect(mx0, gt, mx0 + mw, gb, g2);
+
+			float mw = a->mouth_w;
+			float mx0 = 4.f - mw / 2.f;
+			float mbase = (float)a->mouth_row + a->mouth_offset;
+			float closed_h = 0.5f;
+			auto mouth_span = [&](float h, float &top, float &bot) {
+				switch (a->mouth_open_mode) {
+				case 0:
+					top = mbase;
+					bot = mbase + h;
+					break;
+				case 2:
+					top = mbase + closed_h - h;
+					bot = mbase + closed_h;
+					break;
+				default:
+					top = mbase + closed_h * 0.5f - h * 0.5f;
+					bot = mbase + closed_h * 0.5f + h * 0.5f;
+					break;
+				}
+				top = std::max(0.f, top);
+				bot = std::min(8.f, bot);
+			};
+			float mh = closed_h + open * (a->mouth_h - closed_h);
+			float mt, mb;
+			mouth_span(mh, mt, mb);
+			if (a->mouth_on && open > 0.1f)
+				rect(mx0, mt, mx0 + mw, mb, mcol);
+
+			if (a->guides) {
+				vec4 g1, g2;
+				vec4_set(&g1, 1.f, 0.f, 1.f, 0.55f);
+				vec4_set(&g2, 0.f, 1.f, 1.f, 0.55f);
+				for (int side = 0; side < 2; side++)
+					rectz(eb[side].c0, eb[side].r0, eb[side].c1, eb[side].r1, g1, 4.05f);
+				float gt, gb;
+				mouth_span(a->mouth_h, gt, gb);
+				rectz(mx0, gt, mx0 + mw, gb, g2, 4.05f);
+			}
 		}
+
+		switch (a->expression) {
+		case 1: {
+			vec4 c;
+			vec4_set(&c, 1.f, 0.45f, 0.55f, 0.55f);
+			for (int s = 0; s < 2; s++)
+				if (eb[s].ok)
+					rectz(eb[s].c0, eb[s].r1, eb[s].c1, eb[s].r1 + 1.f, c, 4.03f);
+			break;
+		}
+		case 2: {
+			float dy = std::sin(t * 3.f) * 0.15f;
+			vec4 c, tip;
+			vec4_set(&c, 0.45f, 0.72f, 1.f, 1.f);
+			vec4_set(&tip, 0.75f, 0.88f, 1.f, 1.f);
+			rectz(6.2f, -1.4f + dy, 7.f, 0.2f + dy, c, 4.6f);
+			rectz(6.2f, -1.4f + dy, 7.f, -0.8f + dy, tip, 4.6f);
+			break;
+		}
+		case 3: {
+			vec4 c;
+			vec4_set(&c, 0.4f, 0.65f, 1.f, 0.9f);
+			float len = 1.f + 0.6f * std::fabs(std::sin(t * 2.f));
+			for (int s = 0; s < 2; s++)
+				if (eb[s].ok) {
+					float cx = s == 0 ? eb[s].c0 : eb[s].c1 - 1.f;
+					rectz(cx, eb[s].r1, cx + 1.f, eb[s].r1 + len, c, 4.03f);
+				}
+			break;
+		}
+		case 4: {
+			vec4 c;
+			vec4_set(&c, 0.85f, 0.1f, 0.1f, 1.f);
+			float pu = 0.9f + 0.1f * std::sin(t * 8.f);
+			rectz(5.8f, -0.4f, 7.8f * pu + 0.2f, 0.2f, c, 4.6f);
+			rectz(6.5f, -1.2f * pu - 0.1f, 7.1f, 0.9f * pu, c, 4.6f);
+			break;
+		}
+		case 5: {
+			vec4 c;
+			vec4_set(&c, 0.18f, 0.1f, 0.32f, 0.65f);
+			rectz(-0.5f, -2.f, 8.5f, 1.2f, c, 4.6f);
+			for (int i = 0; i < 5; i++) {
+				float x = 0.5f + i * 1.6f;
+				rectz(x, 1.2f, x + 0.4f, 2.7f + 0.8f * std::sin(t * 2.f + i), c, 4.6f);
+			}
+			break;
+		}
+		case 6: {
+			vec4 c;
+			vec4_set(&c, 0.45f, 0.3f, 0.55f, 0.55f);
+			for (int s = 0; s < 2; s++)
+				if (eb[s].ok)
+					rectz(eb[s].c0, eb[s].r1, eb[s].c1, eb[s].r1 + 0.6f, c, 4.03f);
+			break;
+		}
+		default:
+			break;
+		}
+
+		gs_matrix_pop();
+		gs_matrix_pop();
 		gs_matrix_pop();
 	}
 
@@ -751,6 +1608,11 @@ void draw_scene(Avatar *a)
 		gs_effect_set_next_sampler(img_p, a->sampler);
 		while (gs_effect_loop(eff, "Draw"))
 			parts(1);
+	}
+
+	if (a->fx_type != 0) {
+		while (gs_effect_loop(solid, "Solid"))
+			fx_draw(a, cp);
 	}
 
 	gs_matrix_pop();
