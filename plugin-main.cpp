@@ -14,6 +14,7 @@
 #include <QGroupBox>
 #include <QHBoxLayout>
 #include <QLabel>
+#include <QImage>
 #include <QPushButton>
 #include <QVBoxLayout>
 #include <QWidget>
@@ -87,7 +88,9 @@ struct Avatar {
 	std::string audio_name;
 	std::string skin_path;
 
-	gs_image_file_t img;
+	gs_texture_t *skin_texture = nullptr;
+	uint32_t skin_width = 0;
+	uint32_t skin_height = 0;
 	bool img_loaded = false;
 	gs_texrender_t *render = nullptr;
 	gs_samplerstate_t *sampler = nullptr;
@@ -215,53 +218,67 @@ void attach_audio(Avatar *a)
 void load_skin(Avatar *a)
 {
 	obs_enter_graphics();
-	if (a->img_loaded) {
-		gs_image_file_free(&a->img);
-		a->img_loaded = false;
+	if (a->skin_texture) {
+		gs_texture_destroy(a->skin_texture);
+		a->skin_texture = nullptr;
 	}
 	obs_leave_graphics();
+
+	a->img_loaded = false;
+	a->skin_width = 0;
+	a->skin_height = 0;
+	a->detected_slim = false;
 
 	if (a->skin_path.empty())
 		return;
 
-	gs_image_file_init(&a->img, a->skin_path.c_str());
-	a->img_loaded = true;
-	if (!a->img.loaded)
+	QImage image(QString::fromUtf8(a->skin_path.c_str()));
+	if (image.isNull())
 		return;
 
-	const uint8_t *px = a->img.texture_data;
-	uint32_t w = a->img.cx;
-	uint32_t h = a->img.cy;
-	bool bgr = a->img.format == GS_BGRA || a->img.format == GS_BGRX;
-	bool fmt_ok = bgr || a->img.format == GS_RGBA;
-	a->detected_slim = false;
-	if (px && fmt_ok && w >= 64) {
-		float k = w / 64.f;
-		auto at = [&](float ux, float uy) -> const uint8_t * {
-			uint32_t x = (uint32_t)(ux * k);
-			uint32_t y = (uint32_t)(uy * k);
-			if (x >= w || y >= h) x = y = 0;
-			return px + ((size_t)y * w + x) * 4;
-		};
-		const uint8_t *p = at(8.f, 13.f);
-		a->tone[0] = (bgr ? p[2] : p[0]) / 255.f;
-		a->tone[1] = p[1] / 255.f;
-		a->tone[2] = (bgr ? p[0] : p[2]) / 255.f;
-		for (int r = 0; r < 8; r++) {
-			for (int c = 0; c < 8; c++) {
-				const uint8_t *q = at(8.5f + c, 8.5f + r);
-				a->facepx[r][c][0] = (bgr ? q[2] : q[0]) / 255.f;
-				a->facepx[r][c][1] = q[1] / 255.f;
-				a->facepx[r][c][2] = (bgr ? q[0] : q[2]) / 255.f;
-			}
+	image = image.convertToFormat(QImage::Format_RGBA8888);
+	if (image.isNull() || image.width() < 64 || image.height() < 32)
+		return;
+
+	const uint32_t w = (uint32_t)image.width();
+	const uint32_t h = (uint32_t)image.height();
+	const float k = w / 64.f;
+
+	auto at = [&](float ux, float uy) -> const uint8_t * {
+		uint32_t x = (uint32_t)(ux * k);
+		uint32_t y = (uint32_t)(uy * k);
+		x = std::min(x, w - 1);
+		y = std::min(y, h - 1);
+		return image.constScanLine((int)y) + (size_t)x * 4;
+	};
+
+	const uint8_t *p = at(8.f, 13.f);
+	a->tone[0] = p[0] / 255.f;
+	a->tone[1] = p[1] / 255.f;
+	a->tone[2] = p[2] / 255.f;
+
+	for (int r = 0; r < 8; r++) {
+		for (int c = 0; c < 8; c++) {
+			const uint8_t *q = at(8.5f + c, 8.5f + r);
+			a->facepx[r][c][0] = q[0] / 255.f;
+			a->facepx[r][c][1] = q[1] / 255.f;
+			a->facepx[r][c][2] = q[2] / 255.f;
 		}
-		if (h >= w && a->img.format != GS_BGRX)
-			a->detected_slim = at(55.f, 25.f)[3] == 0;
 	}
 
+	if (h >= w)
+		a->detected_slim = at(55.f, 25.f)[3] == 0;
+
 	obs_enter_graphics();
-	gs_image_file_init_texture(&a->img);
+	a->skin_texture = gs_texture_create_from_file(a->skin_path.c_str());
 	obs_leave_graphics();
+
+	if (!a->skin_texture)
+		return;
+
+	a->skin_width = w;
+	a->skin_height = h;
+	a->img_loaded = true;
 }
 
 void parse_face_map(Avatar *a, const std::string &txt)
@@ -872,7 +889,6 @@ void hk_sit(void *data, obs_hotkey_id, obs_hotkey_t *, bool pressed)
 void *sa_create(obs_data_t *settings, obs_source_t *source)
 {
 	Avatar *a = new Avatar();
-	std::memset(&a->img, 0, sizeof(a->img));
 	std::memset(a->facepx, 0, sizeof(a->facepx));
 	std::memset(a->fmap, 0, sizeof(a->fmap));
 	std::memset(&a->cur, 0, sizeof(a->cur));
@@ -905,7 +921,7 @@ void sa_destroy(void *data)
 	Avatar *a = static_cast<Avatar *>(data);
 	detach_audio(a);
 	obs_enter_graphics();
-	if (a->img_loaded) gs_image_file_free(&a->img);
+	if (a->skin_texture) gs_texture_destroy(a->skin_texture);
 	if (a->render) gs_texrender_destroy(a->render);
 	if (a->sampler) gs_samplerstate_destroy(a->sampler);
 	obs_leave_graphics();
@@ -1005,8 +1021,8 @@ struct Box { float c0 = 99.f, r0 = 99.f, c1 = -99.f, r1 = -99.f; bool ok = false
 
 void draw_scene(Avatar *a)
 {
-	TexInfo ti = {(float)a->img.cx, (float)a->img.cy, (float)a->img.cx / 64.f};
-	bool modern = a->img.cy >= a->img.cx;
+	TexInfo ti = {(float)a->skin_width, (float)a->skin_height, (float)a->skin_width / 64.f};
+	bool modern = a->skin_height >= a->skin_width;
 	bool slim = a->arm_mode == 2 || (a->arm_mode == 0 && a->detected_slim);
 	float aw = slim ? 3.f : 4.f;
 	float t = a->t;
@@ -1067,7 +1083,7 @@ void draw_scene(Avatar *a)
 
 	gs_effect_t *eff = obs_get_base_effect(OBS_EFFECT_DEFAULT);
 	gs_eparam_t *img_p = gs_effect_get_param_by_name(eff, "image");
-	gs_effect_set_texture(img_p, a->img.texture);
+	gs_effect_set_texture(img_p, a->skin_texture);
 	gs_effect_set_next_sampler(img_p, a->sampler);
 
 	auto parts = [&](int ov) {
@@ -1358,7 +1374,7 @@ void draw_scene(Avatar *a)
 	}
 
 	if (modern) {
-		gs_effect_set_texture(img_p, a->img.texture);
+		gs_effect_set_texture(img_p, a->skin_texture);
 		gs_effect_set_next_sampler(img_p, a->sampler);
 		while (gs_effect_loop(eff, "Draw")) parts(1);
 	}
@@ -1376,7 +1392,7 @@ void draw_scene(Avatar *a)
 void sa_render(void *data, gs_effect_t *)
 {
 	Avatar *a = static_cast<Avatar *>(data);
-	if (!a->img_loaded || !a->img.loaded || !a->img.texture) return;
+	if (!a->img_loaded || !a->skin_texture) return;
 	if (!a->render) a->render = gs_texrender_create(GS_RGBA, GS_Z24_S8);
 
 	gs_texrender_reset(a->render);
