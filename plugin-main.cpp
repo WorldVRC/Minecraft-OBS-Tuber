@@ -318,7 +318,7 @@ vec4 color_from(uint32_t c)
 /* ---------- geometry ---------- */
 void tri_vert(const V3 &p, float u, float v)
 {
-	gs_texcoord(u, v, 0);
+	gs_texcoord(u, v, 0, 0);
 	gs_vertex3f(p.x, p.y, p.z);
 }
 
@@ -455,12 +455,12 @@ void draw_particle_sprite(gs_effect_t *effect, gs_eparam_t *image_param, gs_samp
 	gs_effect_set_next_sampler(image_param, sampler);
 	while (gs_effect_loop(effect, "Draw")) {
 		gs_render_start(true);
-		gs_texcoord2f(0.f, 0.f); gs_vertex3f(p0.x, p0.y, p0.z);
-		gs_texcoord2f(1.f, 0.f); gs_vertex3f(p1.x, p1.y, p1.z);
-		gs_texcoord2f(1.f, 1.f); gs_vertex3f(p2.x, p2.y, p2.z);
-		gs_texcoord2f(0.f, 0.f); gs_vertex3f(p0.x, p0.y, p0.z);
-		gs_texcoord2f(1.f, 1.f); gs_vertex3f(p2.x, p2.y, p2.z);
-		gs_texcoord2f(0.f, 1.f); gs_vertex3f(p3.x, p3.y, p3.z);
+		gs_texcoord(0.f, 0.f, 0); gs_vertex3f(p0.x, p0.y, p0.z);
+		gs_texcoord(1.f, 0.f, 0); gs_vertex3f(p1.x, p1.y, p1.z);
+		gs_texcoord(1.f, 1.f, 0); gs_vertex3f(p2.x, p2.y, p2.z);
+		gs_texcoord(0.f, 0.f, 0); gs_vertex3f(p0.x, p0.y, p0.z);
+		gs_texcoord(1.f, 1.f, 0); gs_vertex3f(p2.x, p2.y, p2.z);
+		gs_texcoord(0.f, 1.f, 0); gs_vertex3f(p3.x, p3.y, p3.z);
 		gs_vertbuffer_t *vb = gs_render_save();
 		if (vb) {
 			gs_load_vertexbuffer(vb);
@@ -469,6 +469,124 @@ void draw_particle_sprite(gs_effect_t *effect, gs_eparam_t *image_param, gs_samp
 		}
 	}
 }
+
+void fx_spawn(Avatar *a, Particle &p, bool initial)
+{
+	int ty = a->fx_type;
+	float left, right, bottom, top;
+	fx_view_bounds(a, left, right, bottom, top);
+	p.seed = rnd(0.f, 100.f);
+	p.ci = (int)rnd(0.f, 3.99f);
+	p.life = p.maxlife = 1e9f;
+	p.vx = p.vy = p.vz = 0.f;
+	p.size = rnd(0.75f, 1.25f);
+	p.x = rnd(left, right);
+	p.z = 8.f;
+	switch (ty) {
+	case 1: p.y = initial ? rnd(bottom, top) : top + 2.f; p.vy = -rnd(55.f, 80.f); break;
+	case 2: p.y = initial ? rnd(bottom, top) : top + 2.f; p.vy = -rnd(6.f, 11.f); break;
+	case 3:
+	case 4: p.y = initial ? rnd(bottom, top) : top + 2.f; p.vy = -rnd(4.f, 8.f); break;
+	case 5:
+		p.y = initial ? rnd(bottom, top) : bottom - 2.f;
+		p.vy = rnd(6.f, 14.f);
+		p.life = p.maxlife = rnd(2.5f, 5.f);
+		if (initial) p.life *= rnd(0.1f, 1.f);
+		break;
+	case 6: p.y = rnd(bottom, top); break;
+	case 7:
+		p.y = initial ? rnd(bottom, top) : bottom - 2.f;
+		p.vy = rnd(3.f, 7.f);
+		p.life = p.maxlife = rnd(5.f, 9.f);
+		if (initial) p.life *= rnd(0.1f, 1.f);
+		break;
+	case 8: p.y = initial ? rnd(bottom, top) : top + 2.f; p.vy = -rnd(10.f, 18.f); break;
+	case 9:
+		p.y = rnd(bottom, top);
+		p.vy = rnd(4.f, 8.f);
+		p.life = p.maxlife = rnd(2.5f, 4.f);
+		if (initial) p.life *= rnd(0.05f, 1.f);
+		break;
+	case 10:
+		p.y = rnd(bottom, top);
+		p.vy = rnd(0.5f, 2.f);
+		p.life = p.maxlife = rnd(1.2f, 2.6f);
+		if (initial) p.life *= rnd(0.05f, 1.f);
+		break;
+	default: break;
+	}
+}
+
+void fx_update(Avatar *a, float dt)
+{
+	int want = a->fx_type == 0 ? 0 : (int)(fx_base_count(a->fx_type) * a->fx_density);
+	if (a->fx_type != a->fx_active || want != a->fx_active_count) {
+		a->fx_active = a->fx_type;
+		a->fx_active_count = want;
+		a->particles.assign((size_t)want, Particle{});
+		for (Particle &p : a->particles) fx_spawn(a, p, true);
+	}
+	float d = dt * a->fx_speed;
+	float w = a->fx_wind;
+	float t = a->t;
+	float left, right, bottom, top;
+	fx_view_bounds(a, left, right, bottom, top);
+	for (Particle &p : a->particles) {
+		switch (a->fx_type) {
+		case 1: p.y += p.vy * d; p.x += w * 20.f * d; if (p.y < bottom - 2.f) fx_spawn(a, p, false); break;
+		case 2:
+			p.y += p.vy * d;
+			p.x += (std::sin(t * 1.3f + p.seed) * 2.2f + w * 9.f) * d;
+			p.z += std::cos(t * 0.9f + p.seed) * 1.2f * d;
+			if (p.y < bottom - 2.f) fx_spawn(a, p, false);
+			break;
+		case 3:
+		case 4:
+			p.y += p.vy * d;
+			p.x += (std::sin(t * 2.f + p.seed) * 4.f + w * 11.f) * d;
+			p.z += std::cos(t * 1.6f + p.seed) * 2.f * d;
+			if (p.y < bottom - 2.f) fx_spawn(a, p, false);
+			break;
+		case 5:
+			p.life -= d; p.y += p.vy * d;
+			p.x += (std::sin(t * 3.f + p.seed) * 2.5f + w * 6.f) * d;
+			if (p.life <= 0.f) fx_spawn(a, p, false);
+			break;
+		case 6:
+			p.x += (nz(t * 0.7f, p.seed) * 5.f + w * 3.f) * d;
+			p.y += nz(t * 0.6f, p.seed + 9.f) * 3.f * d;
+			p.z += nz(t * 0.5f, p.seed + 19.f) * 3.f * d;
+			p.x = std::clamp(p.x, left, right);
+			p.y = std::clamp(p.y, bottom, top);
+			p.z = std::clamp(p.z, 6.f, 9.f);
+			break;
+		case 7:
+			p.life -= d; p.y += p.vy * d;
+			p.x += (std::sin(t * 1.7f + p.seed) * 1.6f + w * 5.f) * d;
+			if (p.life <= 0.f) fx_spawn(a, p, false);
+			break;
+		case 8:
+			p.y += p.vy * d;
+			p.x += (std::sin(t * 2.2f + p.seed) * 3.f + w * 10.f) * d;
+			p.z += std::cos(t * 1.8f + p.seed) * 2.f * d;
+			if (p.y < bottom - 2.f) fx_spawn(a, p, false);
+			break;
+		case 9:
+			p.life -= d; p.y += p.vy * d;
+			p.x += (std::sin(t * 2.f + p.seed) * 1.5f + w * 4.f) * d;
+			if (p.life <= 0.f) fx_spawn(a, p, false);
+			break;
+		case 10:
+			p.life -= d; p.y += p.vy * d;
+			if (p.life <= 0.f) fx_spawn(a, p, false);
+			break;
+		default: break;
+		}
+		if (p.x > right) p.x = left;
+		if (p.x < left) p.x = right;
+	}
+}
+
 
 float fx_scale(const Avatar *a, const Particle &p)
 {
