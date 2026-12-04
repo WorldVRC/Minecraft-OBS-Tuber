@@ -105,6 +105,8 @@ struct Avatar {
 	float cam_yaw = 20.f;
 	float cam_pitch = 15.f;
 	float cam_zoom = 1.f;
+	float position_x = -50.f;
+	float position_y = -10.f;
 	int view_preset = 0;
 	int arm_mode = 0;
 	int pose = 0;
@@ -369,6 +371,27 @@ void solid_rect(gs_eparam_t *cp, const vec4 &col, float x0, float yt, float x1, 
 	gs_vertexbuffer_destroy(vb);
 }
 
+float view_half_height(const Avatar *a)
+{
+	float dist = 46.f / std::max(0.1f, a->cam_zoom);
+	return dist * std::tan(22.5f * kPi / 180.f);
+}
+
+float view_half_width(const Avatar *a)
+{
+	return view_half_height(a) * ((float)a->width / std::max(1.f, (float)a->height));
+}
+
+void fx_view_bounds(const Avatar *a, float &left, float &right, float &bottom, float &top)
+{
+	float hw = view_half_width(a);
+	float hh = view_half_height(a);
+	left = -hw + 0.8f;
+	right = hw - 0.8f;
+	bottom = -hh + 0.8f;
+	top = hh - 0.8f;
+}
+
 /* ---------- particles ---------- */
 struct CubeBatch { std::vector<float> v[4][3]; };
 
@@ -423,42 +446,42 @@ int fx_palette(int type, vec4 *out)
 void fx_spawn(Avatar *a, Particle &p, bool initial)
 {
 	int ty = a->fx_type;
+	float left, right, bottom, top;
+	fx_view_bounds(a, left, right, bottom, top);
 	p.seed = rnd(0.f, 100.f);
 	p.ci = (int)rnd(0.f, 3.99f);
 	p.life = p.maxlife = 1e9f;
 	p.vx = p.vy = p.vz = 0.f;
 	p.size = rnd(0.75f, 1.25f);
-	p.x = rnd(-26.f, 26.f);
-	p.z = rnd(-16.f, 8.f);
+	p.x = rnd(left, right);
+	p.z = 8.f;
 	switch (ty) {
-	case 1: p.y = initial ? rnd(-4.f, 60.f) : 62.f; p.vy = -rnd(55.f, 80.f); break;
-	case 2: p.y = initial ? rnd(-4.f, 60.f) : 62.f; p.vy = -rnd(6.f, 11.f); break;
+	case 1: p.y = initial ? rnd(bottom, top) : top + 2.f; p.vy = -rnd(55.f, 80.f); break;
+	case 2: p.y = initial ? rnd(bottom, top) : top + 2.f; p.vy = -rnd(6.f, 11.f); break;
 	case 3:
-	case 4: p.y = initial ? rnd(-4.f, 60.f) : 62.f; p.vy = -rnd(4.f, 8.f); break;
+	case 4: p.y = initial ? rnd(bottom, top) : top + 2.f; p.vy = -rnd(4.f, 8.f); break;
 	case 5:
-		p.x = rnd(-16.f, 16.f); p.z = rnd(-10.f, 8.f);
-		p.y = initial ? rnd(-2.f, 40.f) : rnd(-2.f, 6.f);
+		p.y = initial ? rnd(bottom, top) : bottom - 2.f;
 		p.vy = rnd(6.f, 14.f);
 		p.life = p.maxlife = rnd(2.5f, 5.f);
 		if (initial) p.life *= rnd(0.1f, 1.f);
 		break;
-	case 6: p.x = rnd(-22.f, 22.f); p.y = rnd(2.f, 44.f); p.z = rnd(-14.f, 8.f); break;
+	case 6: p.y = rnd(bottom, top); break;
 	case 7:
-		p.x = rnd(-18.f, 18.f); p.z = rnd(-10.f, 8.f);
-		p.y = initial ? rnd(-2.f, 40.f) : rnd(-2.f, 4.f);
+		p.y = initial ? rnd(bottom, top) : bottom - 2.f;
 		p.vy = rnd(3.f, 7.f);
 		p.life = p.maxlife = rnd(5.f, 9.f);
 		if (initial) p.life *= rnd(0.1f, 1.f);
 		break;
-	case 8: p.y = initial ? rnd(-4.f, 60.f) : 62.f; p.vy = -rnd(10.f, 18.f); break;
+	case 8: p.y = initial ? rnd(bottom, top) : top + 2.f; p.vy = -rnd(10.f, 18.f); break;
 	case 9:
-		p.x = rnd(-12.f, 12.f); p.y = rnd(10.f, 34.f); p.z = rnd(0.f, 10.f);
+		p.y = rnd(bottom, top);
 		p.vy = rnd(4.f, 8.f);
 		p.life = p.maxlife = rnd(2.5f, 4.f);
 		if (initial) p.life *= rnd(0.05f, 1.f);
 		break;
 	case 10:
-		p.x = rnd(-14.f, 14.f); p.y = rnd(4.f, 40.f); p.z = rnd(-4.f, 10.f);
+		p.y = rnd(bottom, top);
 		p.vy = rnd(0.5f, 2.f);
 		p.life = p.maxlife = rnd(1.2f, 2.6f);
 		if (initial) p.life *= rnd(0.05f, 1.f);
@@ -479,21 +502,23 @@ void fx_update(Avatar *a, float dt)
 	float d = dt * a->fx_speed;
 	float w = a->fx_wind;
 	float t = a->t;
+	float left, right, bottom, top;
+	fx_view_bounds(a, left, right, bottom, top);
 	for (Particle &p : a->particles) {
 		switch (a->fx_type) {
-		case 1: p.y += p.vy * d; p.x += w * 20.f * d; if (p.y < -4.f) fx_spawn(a, p, false); break;
+		case 1: p.y += p.vy * d; p.x += w * 20.f * d; if (p.y < bottom - 2.f) fx_spawn(a, p, false); break;
 		case 2:
 			p.y += p.vy * d;
 			p.x += (std::sin(t * 1.3f + p.seed) * 2.2f + w * 9.f) * d;
 			p.z += std::cos(t * 0.9f + p.seed) * 1.2f * d;
-			if (p.y < -4.f) fx_spawn(a, p, false);
+			if (p.y < bottom - 2.f) fx_spawn(a, p, false);
 			break;
 		case 3:
 		case 4:
 			p.y += p.vy * d;
 			p.x += (std::sin(t * 2.f + p.seed) * 4.f + w * 11.f) * d;
 			p.z += std::cos(t * 1.6f + p.seed) * 2.f * d;
-			if (p.y < -4.f) fx_spawn(a, p, false);
+			if (p.y < bottom - 2.f) fx_spawn(a, p, false);
 			break;
 		case 5:
 			p.life -= d; p.y += p.vy * d;
@@ -504,8 +529,9 @@ void fx_update(Avatar *a, float dt)
 			p.x += (nz(t * 0.7f, p.seed) * 5.f + w * 3.f) * d;
 			p.y += nz(t * 0.6f, p.seed + 9.f) * 3.f * d;
 			p.z += nz(t * 0.5f, p.seed + 19.f) * 3.f * d;
-			p.y = std::clamp(p.y, 1.f, 48.f);
-			p.z = std::clamp(p.z, -16.f, 9.f);
+			p.x = std::clamp(p.x, left, right);
+			p.y = std::clamp(p.y, bottom, top);
+			p.z = std::clamp(p.z, 6.f, 9.f);
 			break;
 		case 7:
 			p.life -= d; p.y += p.vy * d;
@@ -516,7 +542,7 @@ void fx_update(Avatar *a, float dt)
 			p.y += p.vy * d;
 			p.x += (std::sin(t * 2.2f + p.seed) * 3.f + w * 10.f) * d;
 			p.z += std::cos(t * 1.8f + p.seed) * 2.f * d;
-			if (p.y < -4.f) fx_spawn(a, p, false);
+			if (p.y < bottom - 2.f) fx_spawn(a, p, false);
 			break;
 		case 9:
 			p.life -= d; p.y += p.vy * d;
@@ -529,8 +555,8 @@ void fx_update(Avatar *a, float dt)
 			break;
 		default: break;
 		}
-		if (p.x > 30.f) p.x -= 60.f;
-		if (p.x < -30.f) p.x += 60.f;
+		if (p.x > right) p.x = left;
+		if (p.x < left) p.x = right;
 	}
 }
 
@@ -663,6 +689,8 @@ void sa_update(void *data, obs_data_t *s)
 	a->cam_yaw = (float)obs_data_get_double(s, "cam_yaw");
 	a->cam_pitch = (float)obs_data_get_double(s, "cam_pitch");
 	a->cam_zoom = (float)obs_data_get_double(s, "cam_zoom");
+	a->position_x = (float)obs_data_get_double(s, "position_x");
+	a->position_y = (float)obs_data_get_double(s, "position_y");
 	a->view_preset = (int)obs_data_get_int(s, "view_preset");
 	a->arm_mode = (int)obs_data_get_int(s, "arm_mode");
 	a->pose = (int)obs_data_get_int(s, "pose");
@@ -708,6 +736,8 @@ void sa_defaults(obs_data_t *s)
 	obs_data_set_default_double(s, "cam_yaw", 20.0);
 	obs_data_set_default_double(s, "cam_pitch", 15.0);
 	obs_data_set_default_double(s, "cam_zoom", 1.0);
+	obs_data_set_default_double(s, "position_x", -50.0);
+	obs_data_set_default_double(s, "position_y", -10.0);
 	obs_data_set_default_int(s, "view_preset", 0);
 	obs_data_set_default_int(s, "arm_mode", 0);
 	obs_data_set_default_int(s, "pose", 0);
@@ -771,6 +801,8 @@ obs_properties_t *sa_props(void *)
 	obs_properties_add_float_slider(p, "cam_yaw", "Turn (degrees)", -90.0, 90.0, 1.0);
 	obs_properties_add_float_slider(p, "cam_pitch", "Tilt (degrees)", -30.0, 60.0, 1.0);
 	obs_properties_add_float_slider(p, "cam_zoom", "Zoom", 0.3, 4.0, 0.05);
+	obs_properties_add_float_slider(p, "position_x", "Avatar position X", -100.0, 100.0, 1.0);
+	obs_properties_add_float_slider(p, "position_y", "Avatar position Y", -100.0, 100.0, 1.0);
 	obs_property_t *arms = obs_properties_add_list(p, "arm_mode", "Arm width", OBS_COMBO_TYPE_LIST,
 						       OBS_COMBO_FORMAT_INT);
 	obs_property_list_add_int(arms, "Auto-detect", 0);
@@ -1053,7 +1085,9 @@ void draw_scene(Avatar *a)
 
 	auto root_in = [&]() {
 		gs_matrix_push();
-		gs_matrix_translate3f(a->sway_x, body_y, 0.f);
+		float offset_x = a->position_x * view_half_width(a) / 100.f;
+		float offset_y = a->position_y * view_half_height(a) / 100.f;
+		gs_matrix_translate3f(offset_x + a->sway_x, offset_y + body_y, 0.f);
 		gs_matrix_translate3f(0.f, 12.f, 0.f);
 		gs_matrix_rotaa4f(0.f, 0.f, 1.f, a->sway_roll);
 		gs_matrix_translate3f(0.f, -12.f, 0.f);
@@ -1379,14 +1413,19 @@ void draw_scene(Avatar *a)
 		while (gs_effect_loop(eff, "Draw")) parts(1);
 	}
 
-	gs_matrix_pop();
-	gs_projection_pop();
-
-	/* particles drawn last, in world space */
+	/* Draw particles on a camera-facing plane spanning the visible canvas. */
+	gs_matrix_push();
+	gs_matrix_translate3f(0.f, 16.f - 0.5f * P.drop, 0.f);
+	gs_matrix_rotaa4f(0.f, 1.f, 0.f, -a->yaw_eff * kPi / 180.f);
+	gs_matrix_rotaa4f(1.f, 0.f, 0.f, -a->cam_pitch * kPi / 180.f);
 	gs_effect_t *fxeff = obs_get_base_effect(OBS_EFFECT_SOLID);
 	gs_eparam_t *fxcp = gs_effect_get_param_by_name(fxeff, "color");
 	while (gs_effect_loop(fxeff, "Solid"))
 		fx_draw(a, fxcp);
+	gs_matrix_pop();
+
+	gs_matrix_pop();
+	gs_projection_pop();
 }
 
 void sa_render(void *data, gs_effect_t *)
