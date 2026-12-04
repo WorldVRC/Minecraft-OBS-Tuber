@@ -402,6 +402,7 @@ void emit_skin_voxel(const TexInfo &t, int px, int py, float x0, float x1,
 	q({x1,y1,z1}, {x1,y1,z0}, {x1,y0,z0}, {x1,y0,z1});
 }
 
+
 void emit_voxel_box(const TexInfo &t, const std::vector<uint8_t> &alpha,
 		    float ux, float uy, float w, float h, float d, V3 c,
 		    float inflation, float depth, bool mirror)
@@ -412,60 +413,126 @@ void emit_voxel_box(const TexInfo &t, const std::vector<uint8_t> &alpha,
 	const float x0 = c.x - hx, x1 = c.x + hx;
 	const float y0 = c.y - hy, y1 = c.y + hy;
 	const float z0 = c.z - hz, z1 = c.z + hz;
+
 	auto visible = [&](int x, int y) {
 		return x >= 0 && x < 64 && y >= 0 && y < 64 &&
 		       alpha.size() == 4096 && alpha[(size_t)y * 64 + x] > 0;
 	};
+
 	auto tex_x = [&](int start, int count, int col) {
 		return start + (mirror ? count - 1 - col : col);
 	};
+
 	const float thick = std::max(0.05f, depth);
 	const float sx = (x1 - x0) / w;
 	const float step_y = (y1 - y0) / h;
 	const float sz = (z1 - z0) / d;
 
-	// Front and back faces: UV rows run from the top of the part downward.
-	for (int row = 0; row < (int)h; ++row) for (int col = 0; col < (int)w; ++col) {
-		int fy = (int)uy + (int)d + row;
-		int fx = tex_x((int)ux + (int)d, (int)w, col);
-		float xa = x0 + col * sx, xb = x0 + (col + 1) * sx;
-		float ya = y1 - (row + 1) * step_y, yb = y1 - row * step_y;
-		if (visible(fx, fy))
-			emit_skin_voxel(t, fx, fy, xa, xb, ya, yb, z1 - thick * 0.65f, z1 + thick * 0.35f);
-		int by = fy;
-		int bx = tex_x((int)(ux + d + w + d), (int)w, col);
-		if (visible(bx, by))
-			emit_skin_voxel(t, bx, by, x1 - (col + 1) * sx, x1 - col * sx, ya, yb, z0 - thick * 0.35f, z0 + thick * 0.65f);
+	// Front and back faces.
+	for (int row = 0; row < (int)h; ++row) {
+		for (int col = 0; col < (int)w; ++col) {
+			int fy = (int)uy + (int)d + row;
+			int fx = tex_x((int)ux + (int)d, (int)w, col);
+
+			float xa = x0 + col * sx;
+			float xb = x0 + (col + 1) * sx;
+			float ya = y1 - (row + 1) * step_y;
+			float yb = y1 - row * step_y;
+
+			// Front: most thickness extends outward.
+			if (visible(fx, fy)) {
+				emit_skin_voxel(t, fx, fy,
+					xa, xb, ya, yb,
+					z1 - thick * 0.35f,
+					z1 + thick * 0.65f);
+			}
+
+			int by = fy;
+			int bx = tex_x((int)(ux + d + w + d), (int)w, col);
+
+			// Back: most thickness extends outward.
+			if (visible(bx, by)) {
+				emit_skin_voxel(t, bx, by,
+					x1 - (col + 1) * sx,
+					x1 - col * sx,
+					ya, yb,
+					z0 - thick * 0.65f,
+					z0 + thick * 0.35f);
+			}
+		}
 	}
 
-	// Top and bottom faces: UV rows run from the rear edge toward the front.
-	for (int row = 0; row < (int)d; ++row) for (int col = 0; col < (int)w; ++col) {
-		int tx = tex_x((int)ux + (int)d, (int)w, col);
-		int ty = (int)uy + row;
-		float xa = x0 + col * sx, xb = x0 + (col + 1) * sx;
-		float za = z0 + row * sz, zb = z0 + (row + 1) * sz;
-		if (visible(tx, ty))
-			emit_skin_voxel(t, tx, ty, xa, xb, y1 - thick * 0.65f, y1 + thick * 0.35f, za, zb);
-		int bx = tex_x((int)(ux + d + w), (int)w, col);
-		if (visible(bx, ty))
-			emit_skin_voxel(t, bx, ty, xa, xb, y0 - thick * 0.35f, y0 + thick * 0.65f, za, zb);
+	// Top and bottom faces.
+	for (int row = 0; row < (int)d; ++row) {
+		for (int col = 0; col < (int)w; ++col) {
+			int tx = tex_x((int)ux + (int)d, (int)w, col);
+			int ty = (int)uy + row;
+
+			float xa = x0 + col * sx;
+			float xb = x0 + (col + 1) * sx;
+			float za = z0 + row * sz;
+			float zb = z0 + (row + 1) * sz;
+
+			// Top.
+			if (visible(tx, ty)) {
+				emit_skin_voxel(t, tx, ty,
+					xa, xb,
+					y1 - thick * 0.35f,
+					y1 + thick * 0.65f,
+					za, zb);
+			}
+
+			int bx = tex_x((int)(ux + d + w), (int)w, col);
+
+			// Bottom.
+			if (visible(bx, ty)) {
+				emit_skin_voxel(t, bx, ty,
+					xa, xb,
+					y0 - thick * 0.65f,
+					y0 + thick * 0.35f,
+					za, zb);
+			}
+		}
 	}
 
 	// Character-left and character-right side faces.
 	const int right_u = mirror ? (int)(ux + d + w) : (int)ux;
 	const int left_u = mirror ? (int)ux : (int)(ux + d + w);
-	for (int row = 0; row < (int)h; ++row) for (int col = 0; col < (int)d; ++col) {
-		int sy = (int)uy + (int)d + row;
-		float ya = y1 - (row + 1) * step_y, yb = y1 - row * step_y;
-		float za = z0 + col * sz, zb = z0 + (col + 1) * sz;
-		int lx = tex_x(right_u, (int)d, col);
-		if (visible(lx, sy))
-			emit_skin_voxel(t, lx, sy, x0 - thick * 0.35f, x0 + thick * 0.65f, ya, yb, za, zb);
-		int rx = tex_x(left_u, (int)d, col);
-		if (visible(rx, sy))
-			emit_skin_voxel(t, rx, sy, x1 - thick * 0.65f, x1 + thick * 0.35f, ya, yb, z1 - (col + 1) * sz, z1 - col * sz);
+
+	for (int row = 0; row < (int)h; ++row) {
+		for (int col = 0; col < (int)d; ++col) {
+			int sy = (int)uy + (int)d + row;
+
+			float ya = y1 - (row + 1) * step_y;
+			float yb = y1 - row * step_y;
+			float za = z0 + col * sz;
+			float zb = z0 + (col + 1) * sz;
+
+			int lx = tex_x(right_u, (int)d, col);
+
+			// Left.
+			if (visible(lx, sy)) {
+				emit_skin_voxel(t, lx, sy,
+					x0 - thick * 0.65f,
+					x0 + thick * 0.35f,
+					ya, yb, za, zb);
+			}
+
+			int rx = tex_x(left_u, (int)d, col);
+
+			// Right.
+			if (visible(rx, sy)) {
+				emit_skin_voxel(t, rx, sy,
+					x1 - thick * 0.35f,
+					x1 + thick * 0.65f,
+					ya, yb,
+					z1 - (col + 1) * sz,
+					z1 - col * sz);
+			}
+		}
 	}
 }
+
 
 void solid_rect(gs_eparam_t *cp, const vec4 &col, float x0, float yt, float x1, float yb, float z)
 {
