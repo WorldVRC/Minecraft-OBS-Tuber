@@ -1966,7 +1966,7 @@ private:
 		auto *partGrid = new QGridLayout();
 		partGrid->setSpacing(4);
 		for (int i = 0; i < 8; ++i) {
-			auto *btn = new QPushButton(tr(kPartNames[i]), this);
+			auto *btn = new QPushButton(QStringLiteral("%1   %2").arg(i + 1).arg(tr(kPartNames[i])), this);
 			btn->setCheckable(true);
 			btn->setCursor(Qt::PointingHandCursor);
 			partGrid->addWidget(btn, i / 2, i % 2);
@@ -2064,10 +2064,11 @@ private:
 			bool on = (part == i + 1);
 			QString fg = col.lightness() > 128 ? QStringLiteral("#000") : QStringLiteral("#fff");
 			m_partBtn[i]->setChecked(on);
-			m_partBtn[i]->setStyleSheet(on ? QStringLiteral("QPushButton { background:%1; color:%2; border:2px solid #fff; padding:4px; }")
-							    .arg(col.name(), fg)
-						       : QStringLiteral("QPushButton { border-left:8px solid %1; padding:4px; }")
-							    .arg(col.name()));
+			m_partBtn[i]->setStyleSheet(on
+				? QStringLiteral("QPushButton { background:%1; color:%2; border:3px solid #ffffff; padding:4px; font-weight:bold; }")
+					.arg(col.name(), fg)
+				: QStringLiteral("QPushButton { background:%1; color:#ffffff; border:1px solid %2; padding:4px; }")
+					.arg(col.darker(210).name(), col.name()));
 		}
 		m_eraserBtn->setChecked(part == 0);
 		m_help->setText(part >= 1 && part <= 8 ? tr(kPartHelp[part - 1]) : tr("Eraser: clears the pixels you drag over."));
