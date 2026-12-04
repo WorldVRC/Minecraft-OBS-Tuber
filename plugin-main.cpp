@@ -92,6 +92,7 @@ struct Avatar {
 
 	gs_texture_t *skin_texture = nullptr;
 	gs_texture_t *cape_texture = nullptr;
+	bool show_outer_layer = true;
 	bool skin_layers = true;
 	float layer_depth = 0.25f;
 	bool cape_enabled = true;
@@ -430,11 +431,11 @@ void emit_voxel_box(const TexInfo &t, const std::vector<uint8_t> &alpha,
 		float xa = x0 + col * sx, xb = x0 + (col + 1) * sx;
 		float ya = y1 - (row + 1) * step_y, yb = y1 - row * step_y;
 		if (visible(fx, fy))
-			emit_skin_voxel(t, fx, fy, xa, xb, ya, yb, z1, z1 + thick);
+			emit_skin_voxel(t, fx, fy, xa, xb, ya, yb, z1 - thick * 0.8f, z1 + thick * 0.2f);
 		int by = fy;
 		int bx = tex_x((int)(ux + d + w + d), (int)w, col);
 		if (visible(bx, by))
-			emit_skin_voxel(t, bx, by, x1 - (col + 1) * sx, x1 - col * sx, ya, yb, z0 - thick, z0);
+			emit_skin_voxel(t, bx, by, x1 - (col + 1) * sx, x1 - col * sx, ya, yb, z0 - thick * 0.2f, z0 + thick * 0.8f);
 	}
 
 	// Top and bottom faces: UV rows run from the rear edge toward the front.
@@ -444,10 +445,10 @@ void emit_voxel_box(const TexInfo &t, const std::vector<uint8_t> &alpha,
 		float xa = x0 + col * sx, xb = x0 + (col + 1) * sx;
 		float za = z0 + row * sz, zb = z0 + (row + 1) * sz;
 		if (visible(tx, ty))
-			emit_skin_voxel(t, tx, ty, xa, xb, y1, y1 + thick, za, zb);
+			emit_skin_voxel(t, tx, ty, xa, xb, y1 - thick * 0.8f, y1 + thick * 0.2f, za, zb);
 		int bx = tex_x((int)(ux + d + w), (int)w, col);
 		if (visible(bx, ty))
-			emit_skin_voxel(t, bx, ty, xa, xb, y0 - thick, y0, za, zb);
+			emit_skin_voxel(t, bx, ty, xa, xb, y0 - thick * 0.2f, y0 + thick * 0.8f, za, zb);
 	}
 
 	// Character-left and character-right side faces.
@@ -459,10 +460,10 @@ void emit_voxel_box(const TexInfo &t, const std::vector<uint8_t> &alpha,
 		float za = z0 + col * sz, zb = z0 + (col + 1) * sz;
 		int lx = tex_x(right_u, (int)d, col);
 		if (visible(lx, sy))
-			emit_skin_voxel(t, lx, sy, x0 - thick, x0, ya, yb, za, zb);
+			emit_skin_voxel(t, lx, sy, x0 - thick * 0.2f, x0 + thick * 0.8f, ya, yb, za, zb);
 		int rx = tex_x(left_u, (int)d, col);
 		if (visible(rx, sy))
-			emit_skin_voxel(t, rx, sy, x1, x1 + thick, ya, yb, z1 - (col + 1) * sz, z1 - col * sz);
+			emit_skin_voxel(t, rx, sy, x1 - thick * 0.8f, x1 + thick * 0.2f, ya, yb, z1 - (col + 1) * sz, z1 - col * sz);
 	}
 }
 
@@ -824,6 +825,7 @@ void sa_update(void *data, obs_data_t *s)
 	a->fx_size = (float)obs_data_get_double(s, "fx_size");
 	a->fx_wind = (float)obs_data_get_double(s, "fx_wind");
 
+	a->show_outer_layer = obs_data_get_bool(s, "show_outer_layer");
 	a->skin_layers = obs_data_get_bool(s, "skin_layers");
 	a->layer_depth = (float)obs_data_get_double(s, "layer_depth");
 	a->cape_enabled = obs_data_get_bool(s, "cape_enabled");
@@ -883,6 +885,7 @@ void sa_defaults(obs_data_t *s)
 	obs_data_set_default_double(s, "fx_speed", 1.0);
 	obs_data_set_default_double(s, "fx_size", 1.0);
 	obs_data_set_default_double(s, "fx_wind", 0.0);
+	obs_data_set_default_bool(s, "show_outer_layer", true);
 	obs_data_set_default_bool(s, "skin_layers", true);
 	obs_data_set_default_double(s, "layer_depth", 0.25);
 	obs_data_set_default_string(s, "cape_path", "");
@@ -925,7 +928,8 @@ obs_properties_t *sa_props(void *)
 	obs_property_list_add_int(arms, "Wide (Steve)", 1);
 	obs_property_list_add_int(arms, "Slim (Alex)", 2);
 	obs_properties_t *layers = obs_properties_create();
-	obs_properties_add_bool(layers, "skin_layers", "Enable 3D outer skin layers");
+	obs_properties_add_bool(layers, "show_outer_layer", "Show outer skin layer");
+	obs_properties_add_bool(layers, "skin_layers", "Enable 3D skin layers");
 	obs_properties_add_float_slider(layers, "layer_depth", "Outer layer thickness", 0.05, 0.8, 0.01);
 	obs_properties_add_path(layers, "cape_path", "Cape texture PNG", OBS_PATH_FILE, "PNG image (*.png)", nullptr);
 	obs_properties_add_bool(layers, "cape_enabled", "Enable cape");
@@ -1244,7 +1248,7 @@ void draw_scene(Avatar *a)
 
 	auto box = [&](float ux, float uy, float w, float h, float d, float cx, float cy, float cz, float inf, bool mir, bool voxel) {
 		gs_render_start(true);
-		if (voxel)
+		if (voxel && a->skin_layers)
 			emit_voxel_box(ti, a->overlay_alpha, ux, uy, w, h, d, {cx, cy, cz}, inf, a->layer_depth, mir);
 		else
 			emit_box(ti, ux, uy, w, h, d, {cx, cy, cz}, inf, mir);
@@ -1261,7 +1265,9 @@ void draw_scene(Avatar *a)
 	gs_effect_set_next_sampler(img_p, a->sampler);
 
 	auto parts = [&](int ov) {
-		float inf = ov ? 0.25f : 0.f;
+		// A tiny offset keeps the flat overlay from z-fighting with the base skin.
+		// Voxel mode stays anchored to the original body surface.
+		float inf = (ov && !a->skin_layers) ? 0.015f : 0.f;
 		float uo = ov ? 16.f : 0.f;
 		root_in();
 
@@ -1299,7 +1305,7 @@ void draw_scene(Avatar *a)
 		gs_matrix_pop();
 
 		head_in();
-		box(ov ? 32 : 0, 0, 8, 8, 8, 0, 4, 0, ov ? 0.5f : 0.f, false, ov != 0);
+		box(ov ? 32 : 0, 0, 8, 8, 8, 0, 4, 0, 0.f, false, ov != 0);
 		gs_matrix_pop();
 
 		gs_matrix_pop();
@@ -1547,7 +1553,7 @@ void draw_scene(Avatar *a)
 		gs_matrix_pop();
 	}
 
-	if (a->skin_layers) {
+	if (a->show_outer_layer) {
 		gs_effect_set_texture(img_p, a->skin_texture);
 		gs_effect_set_next_sampler(img_p, a->sampler);
 		while (gs_effect_loop(eff, "Draw")) {
