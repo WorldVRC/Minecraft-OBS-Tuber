@@ -318,7 +318,7 @@ vec4 color_from(uint32_t c)
 /* ---------- geometry ---------- */
 void tri_vert(const V3 &p, float u, float v)
 {
-	gs_texcoord(u, v, 0, 0);
+	gs_texcoord(u, v);
 	gs_vertex3f(p.x, p.y, p.z);
 }
 
