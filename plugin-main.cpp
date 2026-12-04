@@ -87,9 +87,8 @@ struct Avatar {
 	obs_source_t *audio_src = nullptr;
 	std::string audio_name;
 	std::string skin_path;
-	std::string particle_atlas_path;
+	std::string particle_dir;
 
-	gs_texture_t *particle_texture = nullptr;
 	gs_texture_t *skin_texture = nullptr;
 	uint32_t skin_width = 0;
 	uint32_t skin_height = 0;
@@ -146,6 +145,7 @@ struct Avatar {
 	float fx_size = 1.f;
 	float fx_wind = 0.f;
 	std::vector<Particle> particles;
+	std::vector<gs_texture_t *> fx_textures[kFxCount];
 	int fx_active = -1;
 	int fx_active_count = 0;
 
@@ -285,30 +285,6 @@ void load_skin(Avatar *a)
 	a->img_loaded = true;
 }
 
-void load_particle_atlas(Avatar *a, const std::string &configured_path)
-{
-	std::string path = configured_path;
-	char *module_path = nullptr;
-	if (path.empty()) {
-		module_path = obs_module_file("particles.png-atlas.png");
-		if (module_path) path = module_path;
-	}
-
-	obs_enter_graphics();
-	if (a->particle_texture) {
-		gs_texture_destroy(a->particle_texture);
-		a->particle_texture = nullptr;
-	}
-	if (!path.empty())
-		a->particle_texture = gs_texture_create_from_file(path.c_str());
-	obs_leave_graphics();
-
-	if (module_path) bfree(module_path);
-	a->particle_atlas_path = configured_path;
-	if (!a->particle_texture)
-		blog(LOG_WARNING, "Skin Avatar: particle atlas could not be loaded. Set the Particle atlas PNG property.");
-}
-
 void parse_face_map(Avatar *a, const std::string &txt)
 {
 	std::memset(a->fmap, 0, sizeof(a->fmap));
@@ -419,127 +395,78 @@ void fx_view_bounds(const Avatar *a, float &left, float &right, float &bottom, f
 }
 
 /* ---------- particles ---------- */
+void clear_fx_textures(Avatar *a)
+{
+	for (auto &frames : a->fx_textures) {
+		for (gs_texture_t *tex : frames)
+			if (tex) gs_texture_destroy(tex);
+		frames.clear();
+	}
+}
+
+void load_fx_textures(Avatar *a, const std::string &directory)
+{
+	if (directory == a->particle_dir && !a->fx_textures[1].empty()) return;
+	clear_fx_textures(a);
+	a->particle_dir = directory;
+	if (directory.empty()) return;
+
+	auto load = [&](int effect, const std::string &name) {
+		std::string path = directory;
+		if (!path.empty() && path.back() != '/' && path.back() != '\\') path += '/';
+		path += name + ".png";
+		gs_texture_t *tex = gs_texture_create_from_file(path.c_str());
+		if (tex) a->fx_textures[effect].push_back(tex);
+	};
+
+	load(1, "drip_fall");
+	load(2, "generic_0");
+	for (int i = 0; i < 12; ++i) load(3, "cherry_" + std::to_string(i));
+	for (int i = 0; i < 12; ++i) load(4, "leaf_" + std::to_string(i));
+	load(5, "flame");
+	load(5, "copper_fire_flame");
+	load(6, "firefly");
+	load(7, "bubble");
+	for (int i = 0; i < 8; ++i) load(8, "glitter_" + std::to_string(i));
+	load(9, "heart");
+	for (int i = 0; i < 8; ++i) load(10, "spark_" + std::to_string(i));
+}
+
 int fx_base_count(int type)
 {
 	static const int n[kFxCount] = {0, 200, 150, 70, 50, 70, 28, 36, 90, 14, 26};
 	return n[type];
 }
 
-
-void fx_spawn(Avatar *a, Particle &p, bool initial)
+void draw_particle_sprite(gs_effect_t *effect, gs_eparam_t *image_param, gs_samplerstate_t *sampler,
+			  gs_texture_t *texture, float cx, float cy, float cz, float width, float height,
+			  float rotation, float alpha)
 {
-	int ty = a->fx_type;
-	float left, right, bottom, top;
-	fx_view_bounds(a, left, right, bottom, top);
-	p.seed = rnd(0.f, 100.f);
-	p.ci = (int)rnd(0.f, 3.99f);
-	p.life = p.maxlife = 1e9f;
-	p.vx = p.vy = p.vz = 0.f;
-	p.size = rnd(0.75f, 1.25f);
-	p.x = rnd(left, right);
-	p.z = 8.f;
-	switch (ty) {
-	case 1: p.y = initial ? rnd(bottom, top) : top + 2.f; p.vy = -rnd(55.f, 80.f); break;
-	case 2: p.y = initial ? rnd(bottom, top) : top + 2.f; p.vy = -rnd(6.f, 11.f); break;
-	case 3:
-	case 4: p.y = initial ? rnd(bottom, top) : top + 2.f; p.vy = -rnd(4.f, 8.f); break;
-	case 5:
-		p.y = initial ? rnd(bottom, top) : bottom - 2.f;
-		p.vy = rnd(6.f, 14.f);
-		p.life = p.maxlife = rnd(2.5f, 5.f);
-		if (initial) p.life *= rnd(0.1f, 1.f);
-		break;
-	case 6: p.y = rnd(bottom, top); break;
-	case 7:
-		p.y = initial ? rnd(bottom, top) : bottom - 2.f;
-		p.vy = rnd(3.f, 7.f);
-		p.life = p.maxlife = rnd(5.f, 9.f);
-		if (initial) p.life *= rnd(0.1f, 1.f);
-		break;
-	case 8: p.y = initial ? rnd(bottom, top) : top + 2.f; p.vy = -rnd(10.f, 18.f); break;
-	case 9:
-		p.y = rnd(bottom, top);
-		p.vy = rnd(4.f, 8.f);
-		p.life = p.maxlife = rnd(2.5f, 4.f);
-		if (initial) p.life *= rnd(0.05f, 1.f);
-		break;
-	case 10:
-		p.y = rnd(bottom, top);
-		p.vy = rnd(0.5f, 2.f);
-		p.life = p.maxlife = rnd(1.2f, 2.6f);
-		if (initial) p.life *= rnd(0.05f, 1.f);
-		break;
-	default: break;
-	}
-}
-
-void fx_update(Avatar *a, float dt)
-{
-	int want = a->fx_type == 0 ? 0 : (int)(fx_base_count(a->fx_type) * a->fx_density);
-	if (a->fx_type != a->fx_active || want != a->fx_active_count) {
-		a->fx_active = a->fx_type;
-		a->fx_active_count = want;
-		a->particles.assign((size_t)want, Particle{});
-		for (Particle &p : a->particles) fx_spawn(a, p, true);
-	}
-	float d = dt * a->fx_speed;
-	float w = a->fx_wind;
-	float t = a->t;
-	float left, right, bottom, top;
-	fx_view_bounds(a, left, right, bottom, top);
-	for (Particle &p : a->particles) {
-		switch (a->fx_type) {
-		case 1: p.y += p.vy * d; p.x += w * 20.f * d; if (p.y < bottom - 2.f) fx_spawn(a, p, false); break;
-		case 2:
-			p.y += p.vy * d;
-			p.x += (std::sin(t * 1.3f + p.seed) * 2.2f + w * 9.f) * d;
-			p.z += std::cos(t * 0.9f + p.seed) * 1.2f * d;
-			if (p.y < bottom - 2.f) fx_spawn(a, p, false);
-			break;
-		case 3:
-		case 4:
-			p.y += p.vy * d;
-			p.x += (std::sin(t * 2.f + p.seed) * 4.f + w * 11.f) * d;
-			p.z += std::cos(t * 1.6f + p.seed) * 2.f * d;
-			if (p.y < bottom - 2.f) fx_spawn(a, p, false);
-			break;
-		case 5:
-			p.life -= d; p.y += p.vy * d;
-			p.x += (std::sin(t * 3.f + p.seed) * 2.5f + w * 6.f) * d;
-			if (p.life <= 0.f) fx_spawn(a, p, false);
-			break;
-		case 6:
-			p.x += (nz(t * 0.7f, p.seed) * 5.f + w * 3.f) * d;
-			p.y += nz(t * 0.6f, p.seed + 9.f) * 3.f * d;
-			p.z += nz(t * 0.5f, p.seed + 19.f) * 3.f * d;
-			p.x = std::clamp(p.x, left, right);
-			p.y = std::clamp(p.y, bottom, top);
-			p.z = std::clamp(p.z, 6.f, 9.f);
-			break;
-		case 7:
-			p.life -= d; p.y += p.vy * d;
-			p.x += (std::sin(t * 1.7f + p.seed) * 1.6f + w * 5.f) * d;
-			if (p.life <= 0.f) fx_spawn(a, p, false);
-			break;
-		case 8:
-			p.y += p.vy * d;
-			p.x += (std::sin(t * 2.2f + p.seed) * 3.f + w * 10.f) * d;
-			p.z += std::cos(t * 1.8f + p.seed) * 2.f * d;
-			if (p.y < bottom - 2.f) fx_spawn(a, p, false);
-			break;
-		case 9:
-			p.life -= d; p.y += p.vy * d;
-			p.x += (std::sin(t * 2.f + p.seed) * 1.5f + w * 4.f) * d;
-			if (p.life <= 0.f) fx_spawn(a, p, false);
-			break;
-		case 10:
-			p.life -= d; p.y += p.vy * d;
-			if (p.life <= 0.f) fx_spawn(a, p, false);
-			break;
-		default: break;
+	if (!texture || width <= 0.f || height <= 0.f || alpha <= 0.f) return;
+	float c = std::cos(rotation), sn = std::sin(rotation);
+	auto point = [&](float x, float y) -> V3 {
+		return {cx + x * c - y * sn, cy + x * sn + y * c, cz};
+	};
+	V3 p0 = point(-width * 0.5f,  height * 0.5f);
+	V3 p1 = point( width * 0.5f,  height * 0.5f);
+	V3 p2 = point( width * 0.5f, -height * 0.5f);
+	V3 p3 = point(-width * 0.5f, -height * 0.5f);
+	gs_effect_set_texture(image_param, texture);
+	gs_effect_set_next_sampler(image_param, sampler);
+	while (gs_effect_loop(effect, "Draw")) {
+		gs_render_start(true);
+		gs_texcoord2f(0.f, 0.f); gs_vertex3f(p0.x, p0.y, p0.z);
+		gs_texcoord2f(1.f, 0.f); gs_vertex3f(p1.x, p1.y, p1.z);
+		gs_texcoord2f(1.f, 1.f); gs_vertex3f(p2.x, p2.y, p2.z);
+		gs_texcoord2f(0.f, 0.f); gs_vertex3f(p0.x, p0.y, p0.z);
+		gs_texcoord2f(1.f, 1.f); gs_vertex3f(p2.x, p2.y, p2.z);
+		gs_texcoord2f(0.f, 1.f); gs_vertex3f(p3.x, p3.y, p3.z);
+		gs_vertbuffer_t *vb = gs_render_save();
+		if (vb) {
+			gs_load_vertexbuffer(vb);
+			gs_draw(GS_TRIS, 0, 0);
+			gs_vertexbuffer_destroy(vb);
 		}
-		if (p.x > right) p.x = left;
-		if (p.x < left) p.x = right;
 	}
 }
 
@@ -556,80 +483,26 @@ float fx_scale(const Avatar *a, const Particle &p)
 	}
 }
 
-struct AtlasSprite {
-	int x, y, w, h;
-};
-
-static constexpr AtlasSprite kParticleSprites[kFxCount] = {
-	{0, 0, 1, 1},
-	{261, 49, 5, 9},
-	{73, 73, 14, 14},
-	{242, 192, 13, 16},
-	{261, 87, 8, 9},
-	{274, 48, 4, 8},
-	{260, 99, 12, 12},
-	{224, 96, 32, 32},
-	{272, 105, 13, 22},
-	{272, 201, 8, 7},
-	{272, 184, 13, 15}
-};
-
-void fx_draw(Avatar *a)
+void fx_draw(Avatar *a, gs_effect_t *effect, gs_eparam_t *image_param)
 {
-	if (!a->particle_texture || a->fx_type == 0 || a->particles.empty()) return;
-
-	const AtlasSprite &sprite = kParticleSprites[a->fx_type];
-	const float atlas_w = 512.f;
-	const float atlas_h = 256.f;
-	const float u0 = (sprite.x + 0.5f) / atlas_w;
-	const float v0 = (sprite.y + 0.5f) / atlas_h;
-	const float u1 = (sprite.x + sprite.w - 0.5f) / atlas_w;
-	const float v1 = (sprite.y + sprite.h - 0.5f) / atlas_h;
-	const float aspect = (float)sprite.w / std::max(1.f, (float)sprite.h);
-	const float base_height = (a->fx_type == 1) ? 1.7f :
-		(a->fx_type == 2) ? 1.2f :
-		(a->fx_type == 3 || a->fx_type == 4) ? 1.5f :
-		(a->fx_type == 5) ? 1.25f :
-		(a->fx_type == 6) ? 0.85f :
-		(a->fx_type == 7) ? 1.8f :
-		(a->fx_type == 8) ? 1.25f :
-		(a->fx_type == 9) ? 1.2f : 1.35f;
-
-	gs_render_start(true);
+	if (a->fx_type <= 0 || a->fx_type >= kFxCount || a->particles.empty()) return;
+	const auto &frames = a->fx_textures[a->fx_type];
+	if (frames.empty()) return;
+	float S = a->fx_size;
 	for (const Particle &p : a->particles) {
-		float scale = fx_scale(a, p) * p.size * a->fx_size;
-		if (scale <= 0.02f) continue;
-
-		float h = base_height * scale;
-		float w = h * aspect;
-		float c = std::cos(p.seed + a->t * ((a->fx_type == 3 || a->fx_type == 4) ? 1.7f : 0.35f));
-		float sn = std::sin(p.seed + a->t * ((a->fx_type == 3 || a->fx_type == 4) ? 1.7f : 0.35f));
-
-		V3 tl{p.x - w * 0.5f, p.y + h * 0.5f, p.z};
-		V3 tr{p.x + w * 0.5f, p.y + h * 0.5f, p.z};
-		V3 br{p.x + w * 0.5f, p.y - h * 0.5f, p.z};
-		V3 bl{p.x - w * 0.5f, p.y - h * 0.5f, p.z};
-
-		auto rotate = [&](V3 v) {
-			float dx = v.x - p.x;
-			float dy = v.y - p.y;
-			return V3{p.x + dx * c - dy * sn, p.y + dx * sn + dy * c, v.z};
-		};
-		tl = rotate(tl); tr = rotate(tr); br = rotate(br); bl = rotate(bl);
-
-		gs_texcoord(u0, v0, 0); gs_vertex3f(tl.x, tl.y, tl.z);
-		gs_texcoord(u1, v0, 0); gs_vertex3f(tr.x, tr.y, tr.z);
-		gs_texcoord(u1, v1, 0); gs_vertex3f(br.x, br.y, br.z);
-		gs_texcoord(u0, v0, 0); gs_vertex3f(tl.x, tl.y, tl.z);
-		gs_texcoord(u1, v1, 0); gs_vertex3f(br.x, br.y, br.z);
-		gs_texcoord(u0, v1, 0); gs_vertex3f(bl.x, bl.y, bl.z);
-	}
-
-	gs_vertbuffer_t *vb = gs_render_save();
-	if (vb) {
-		gs_load_vertexbuffer(vb);
-		gs_draw(GS_TRIS, 0, 0);
-		gs_vertexbuffer_destroy(vb);
+		float fade = fx_scale(a, p);
+		if (fade <= 0.02f) continue;
+		int frame = (int)std::fabs(p.seed * 13.f + (a->fx_type == 3 || a->fx_type == 4 || a->fx_type == 8 || a->fx_type == 10 ? a->t * 8.f : 0.f));
+		gs_texture_t *tex = frames[(size_t)frame % frames.size()];
+		if (!tex) continue;
+		float tw = (float)gs_texture_get_width(tex);
+		float th = (float)gs_texture_get_height(tex);
+		if (tw < 1.f || th < 1.f) continue;
+		float base_h = (a->fx_type == 1) ? 1.8f : 1.15f;
+		float h = base_h * p.size * S * fade;
+		float w = h * (tw / th);
+		float rot = (a->fx_type == 1) ? -0.12f + a->fx_wind * 0.08f : p.seed + a->t * (a->fx_type == 3 || a->fx_type == 4 ? 0.8f : 0.18f);
+		draw_particle_sprite(effect, image_param, a->sampler, tex, p.x, p.y, p.z, w, h, rot, fade);
 	}
 }
 
@@ -668,12 +541,10 @@ const char *sa_name(void *) { return "Minecraft Skin Avatar (3D)"; }
 void sa_update(void *data, obs_data_t *s)
 {
 	Avatar *a = static_cast<Avatar *>(data);
+	std::string particle_dir = obs_data_get_string(s, "particle_dir");
+	if (particle_dir != a->particle_dir) { obs_enter_graphics(); load_fx_textures(a, particle_dir); obs_leave_graphics(); }
 	std::string path = obs_data_get_string(s, "skin_path");
 	if (path != a->skin_path || !a->img_loaded) { a->skin_path = path; load_skin(a); }
-
-	std::string atlas_path = obs_data_get_string(s, "particle_atlas_path");
-	if (atlas_path != a->particle_atlas_path || !a->particle_texture)
-		load_particle_atlas(a, atlas_path);
 
 	std::string audio = obs_data_get_string(s, "audio_source");
 	if (audio != a->audio_name || (!a->audio_src && !audio.empty())) {
@@ -737,7 +608,6 @@ void sa_defaults(obs_data_t *s)
 	obs_data_set_default_double(s, "cam_zoom", 1.0);
 	obs_data_set_default_double(s, "position_x", -50.0);
 	obs_data_set_default_double(s, "position_y", -10.0);
-	obs_data_set_default_string(s, "particle_atlas_path", "");
 	obs_data_set_default_int(s, "view_preset", 0);
 	obs_data_set_default_int(s, "arm_mode", 0);
 	obs_data_set_default_int(s, "pose", 0);
@@ -767,6 +637,7 @@ void sa_defaults(obs_data_t *s)
 	obs_data_set_default_int(s, "mouth_color", 0xFF101028);
 	obs_data_set_default_double(s, "sway", 1.0);
 	obs_data_set_default_double(s, "bounce", 1.0);
+	obs_data_set_default_string(s, "particle_dir", "");
 	obs_data_set_default_int(s, "fx_type", 0);
 	obs_data_set_default_double(s, "fx_density", 1.0);
 	obs_data_set_default_double(s, "fx_speed", 1.0);
@@ -803,7 +674,6 @@ obs_properties_t *sa_props(void *)
 	obs_properties_add_float_slider(p, "cam_zoom", "Zoom", 0.3, 4.0, 0.05);
 	obs_properties_add_float_slider(p, "position_x", "Avatar position X", -100.0, 100.0, 1.0);
 	obs_properties_add_float_slider(p, "position_y", "Avatar position Y", -100.0, 100.0, 1.0);
-	obs_properties_add_path(p, "particle_atlas_path", "Particle atlas PNG (optional; defaults to bundled atlas)", OBS_PATH_FILE, "PNG image (*.png)", nullptr);
 	obs_property_t *arms = obs_properties_add_list(p, "arm_mode", "Arm width", OBS_COMBO_TYPE_LIST,
 						       OBS_COMBO_FORMAT_INT);
 	obs_property_list_add_int(arms, "Auto-detect", 0);
@@ -866,6 +736,7 @@ obs_properties_t *sa_props(void *)
 	const char *fnames[kFxCount] = {"None", "Rain", "Snow", "Sakura petals", "Autumn leaves", "Embers",
 					"Fireflies", "Bubbles", "Confetti", "Hearts", "Sparkles"};
 	for (int i = 0; i < kFxCount; i++) obs_property_list_add_int(ft, fnames[i], i);
+	obs_properties_add_path(fx, "particle_dir", "Minecraft particle texture folder", OBS_PATH_DIRECTORY, nullptr, nullptr);
 	obs_properties_add_float_slider(fx, "fx_density", "Amount", 0.1, 2.5, 0.05);
 	obs_properties_add_float_slider(fx, "fx_speed", "Speed", 0.2, 3.0, 0.05);
 	obs_properties_add_float_slider(fx, "fx_size", "Size", 0.4, 3.0, 0.05);
@@ -955,7 +826,7 @@ void sa_destroy(void *data)
 	detach_audio(a);
 	obs_enter_graphics();
 	if (a->skin_texture) gs_texture_destroy(a->skin_texture);
-	if (a->particle_texture) gs_texture_destroy(a->particle_texture);
+	clear_fx_textures(a);
 	if (a->render) gs_texrender_destroy(a->render);
 	if (a->sampler) gs_samplerstate_destroy(a->sampler);
 	obs_leave_graphics();
@@ -1420,14 +1291,9 @@ void draw_scene(Avatar *a)
 	gs_matrix_translate3f(0.f, 16.f - 0.5f * P.drop, 0.f);
 	gs_matrix_rotaa4f(0.f, 1.f, 0.f, -a->yaw_eff * kPi / 180.f);
 	gs_matrix_rotaa4f(1.f, 0.f, 0.f, -a->cam_pitch * kPi / 180.f);
-	if (a->particle_texture && a->fx_type != 0 && !a->particles.empty()) {
-		gs_effect_t *fxeff = obs_get_base_effect(OBS_EFFECT_DEFAULT);
-		gs_eparam_t *fximage = gs_effect_get_param_by_name(fxeff, "image");
-		gs_effect_set_texture(fximage, a->particle_texture);
-		gs_effect_set_next_sampler(fximage, a->sampler);
-		while (gs_effect_loop(fxeff, "Draw"))
-			fx_draw(a);
-	}
+	gs_effect_t *fxeff = obs_get_base_effect(OBS_EFFECT_DEFAULT);
+	gs_eparam_t *fximage = gs_effect_get_param_by_name(fxeff, "image");
+	fx_draw(a, fxeff, fximage);
 	gs_matrix_pop();
 
 	gs_matrix_pop();
