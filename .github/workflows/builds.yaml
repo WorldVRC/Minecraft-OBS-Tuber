@@ -29,7 +29,11 @@ jobs:
           $j.displayName = 'Minecraft Skin Avatar'
           $j.version = '0.1.0'
           $j | ConvertTo-Json -Depth 10 | Set-Content buildspec.json
-          (Get-Content CMakePresets.json -Raw) -replace '"CMAKE_COMPILE_WARNING_AS_ERROR":\s*true', '"CMAKE_COMPILE_WARNING_AS_ERROR": false' | Set-Content CMakePresets.json
+          $preset = Get-Content CMakePresets.json -Raw
+$preset = $preset -replace '"CMAKE_COMPILE_WARNING_AS_ERROR":\s*true', '"CMAKE_COMPILE_WARNING_AS_ERROR": false'
+$preset = $preset -replace '"ENABLE_FRONTEND_API":\s*false', '"ENABLE_FRONTEND_API": true'
+$preset = $preset -replace '"ENABLE_QT":\s*false', '"ENABLE_QT": true'
+$preset | Set-Content CMakePresets.json
 
       - name: Build
         working-directory: tpl
