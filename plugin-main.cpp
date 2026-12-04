@@ -1173,9 +1173,13 @@ void sa_tick(void *data, float dt)
 	float old_yaw = a->yaw_eff;
 	a->yaw_eff += (ty - a->yaw_eff) * (1.f - std::exp(-dt * 5.f));
 	float turn_rate = (a->yaw_eff - old_yaw) / std::max(dt, 0.001f);
-	float cape_target = (-0.10f + std::sin(t * 1.7f) * 0.035f
-			     + std::clamp(turn_rate * 0.0025f, -0.35f, 0.35f)
-			     + std::clamp(a->bob.v * -0.003f, -0.25f, 0.25f)) * a->cape_strength;
+	// Positive X rotation sends the hanging lower edge backward (away from
+	// the torso).  The previous negative rest angle folded it through the body.
+	float cape_angle = 0.10f - std::sin(t * 1.7f) * 0.035f
+			 - std::clamp(turn_rate * 0.0025f, -0.35f, 0.35f)
+			 - std::clamp(a->bob.v * -0.003f, -0.25f, 0.25f);
+	// Never let the bottom swing forward through the torso.
+	float cape_target = std::clamp(cape_angle, 0.06f, 0.75f) * a->cape_strength;
 	a->cape_spring.step(cape_target, 18.f, 5.5f, dt);
 
 	fx_update(a, dt);
@@ -1560,36 +1564,42 @@ void draw_scene(Avatar *a)
 		}
 	}
 
-	/* Cape is a separate textured surface attached behind the shoulders. */
+	/* Minecraft-style cape: a 10x16x1 cuboid with the standard 64x32
+	 * cape atlas.  The rear panel uses (1,1)-(11,17), the lining uses
+	 * (12,1)-(22,17), and the narrow strips wrap the four edges. */
 	if (a->cape_enabled && a->cape_texture) {
 		gs_matrix_push();
 		root_in();
 		upper_in();
-		gs_matrix_translate3f(0.f, 23.0f, -2.35f);
+		// Pivot at the shoulder line.  The cape's inner face sits 0.35 units
+		// behind the torso, so even the full 1-unit thickness stays outside it.
+		gs_matrix_translate3f(0.f, 24.0f, -2.35f);
 		gs_matrix_rotaa4f(1.f, 0.f, 0.f, a->cape_spring.x);
 		gs_effect_set_texture(img_p, a->cape_texture);
 		gs_effect_set_next_sampler(img_p, a->sampler);
 		while (gs_effect_loop(eff, "Draw")) {
-			const float half_w = 5.0f;
-			const float length = 16.0f;
-			const int segments = 8;
+			const float x0 = -5.0f, x1 = 5.0f;
+			const float y0 = -16.0f, y1 = 0.0f;
+			const float z0 = -1.0f, z1 = 0.0f;
+			auto uv = [](float px, float py) {
+				return std::pair<float, float>(px / 64.0f, py / 32.0f);
+			};
+			auto face = [&](V3 a0, V3 b0, V3 c0, V3 d0,
+					float u, float v, float w, float h) {
+				auto p0 = uv(u, v), p1 = uv(u + w, v + h);
+				emit_quad(a0, b0, c0, d0, p0.first, p0.second, p1.first, p1.second);
+			};
 			gs_render_start(true);
-			for (int i = 0; i < segments; ++i) {
-				float v0 = (float)i / segments;
-				float v1 = (float)(i + 1) / segments;
-				float y0 = -length * v0;
-				float y1 = -length * v1;
-				float z0 = -0.15f * std::sin(v0 * kPi) + 0.35f * v0 * v0;
-				float z1 = -0.15f * std::sin(v1 * kPi) + 0.35f * v1 * v1;
-				float u0 = 0.f, u1 = 1.f;
-				float tv0 = v0, tv1 = v1;
-				gs_texcoord(u0, tv0, 0); gs_vertex3f(-half_w, y0, z0);
-				gs_texcoord(u1, tv0, 0); gs_vertex3f( half_w, y0, z0);
-				gs_texcoord(u1, tv1, 0); gs_vertex3f( half_w, y1, z1);
-				gs_texcoord(u0, tv0, 0); gs_vertex3f(-half_w, y0, z0);
-				gs_texcoord(u1, tv1, 0); gs_vertex3f( half_w, y1, z1);
-				gs_texcoord(u0, tv1, 0); gs_vertex3f(-half_w, y1, z1);
-			}
+			// Outside/rear face, visible when looking at the character's back.
+			face({x0,y1,z0}, {x1,y1,z0}, {x1,y0,z0}, {x0,y0,z0}, 1.f, 1.f, 10.f, 16.f);
+			// Inside/lining face, visible if the cape swings around.
+			face({x1,y1,z1}, {x0,y1,z1}, {x0,y0,z1}, {x1,y0,z1}, 12.f, 1.f, 10.f, 16.f);
+			// Top and bottom hems.
+			face({x0,y1,z1}, {x1,y1,z1}, {x1,y1,z0}, {x0,y1,z0}, 1.f, 0.f, 10.f, 1.f);
+			face({x0,y0,z0}, {x1,y0,z0}, {x1,y0,z1}, {x0,y0,z1}, 11.f, 0.f, 10.f, 1.f);
+			// Left and right narrow edge strips.
+			face({x0,y1,z0}, {x0,y1,z1}, {x0,y0,z1}, {x0,y0,z0}, 0.f, 1.f, 1.f, 16.f);
+			face({x1,y1,z1}, {x1,y1,z0}, {x1,y0,z0}, {x1,y0,z1}, 11.f, 1.f, 1.f, 16.f);
 			gs_vertbuffer_t *cape_vb = gs_render_save();
 			if (cape_vb) {
 				gs_load_vertexbuffer(cape_vb);
