@@ -318,8 +318,8 @@ vec4 color_from(uint32_t c)
 /* ---------- geometry ---------- */
 void tri_vert(const V3 &p, float u, float v)
 {
-	gs_texcoord(u, v);
-	gs_vertex3f(p.x, p.y, p.z);
+    gs_texcoord(u, v, 0);
+    gs_vertex3f(p.x, p.y, p.z);
 }
 
 void emit_quad(V3 a, V3 b, V3 c, V3 d, float u0, float v0, float u1, float v1)
