@@ -1744,6 +1744,95 @@ static const QColor kFaceColours[8] = {
 	QColor(  0, 229, 255), QColor( 51, 224, 122), QColor(255, 138,  31), QColor(127, 233, 255)
 };
 
+static const char *const kPartNames[8] = {"Right eye", "Left eye", "Right brow", "Left brow",
+					  "Mouth", "Wide mouth", "Right pupil", "Left pupil"};
+
+static const char *const kPartHelp[8] = {
+	"Right eye: closes when you blink. Paint every pixel of the eye on the left of the screen.",
+	"Left eye: closes when you blink. Paint every pixel of the eye on the right of the screen.",
+	"Right brow: lifts up one pixel when you get loud.",
+	"Left brow: lifts up one pixel when you get loud.",
+	"Mouth: these pixels fill in dark while you talk.",
+	"Wide mouth: extra pixels that only fill in when you talk loudly.",
+	"Right pupil: slides around inside the eye to look left, right, up and down. Paint it on top of the eye area.",
+	"Left pupil: slides around inside the eye to look left, right, up and down. Paint it on top of the eye area."
+};
+
+static const int kMirrorPart[9] = {0, 2, 1, 4, 3, 5, 6, 8, 7};
+
+class FaceGridWidget : public QWidget {
+public:
+	std::function<void(int, int, bool)> onPaint;
+
+	explicit FaceGridWidget(QWidget *parent = nullptr) : QWidget(parent)
+	{
+		setFixedSize(kCell * 8, kCell * 8);
+		for (int i = 0; i < 8; ++i) m_lines.append(QString(8, QLatin1Char('.')));
+		setCursor(Qt::CrossCursor);
+	}
+
+	void SetFace(const QImage &face) { m_face = face; update(); }
+	void SetMap(const QStringList &lines) { m_lines = lines; update(); }
+
+protected:
+	void paintEvent(QPaintEvent *) override
+	{
+		QPainter p(this);
+		QFont f = p.font();
+		f.setBold(true);
+		f.setPointSize(11);
+		p.setFont(f);
+		for (int r = 0; r < 8; ++r) {
+			for (int c = 0; c < 8; ++c) {
+				QRect rc(c * kCell, r * kCell, kCell, kCell);
+				p.fillRect(rc, m_face.isNull() ? QColor(70, 70, 70) : m_face.pixelColor(c, r));
+				QChar ch = (r < m_lines.size() && c < m_lines[r].size()) ? m_lines[r][c] : QChar('.');
+				int feat = ch.isDigit() ? ch.digitValue() : 0;
+				if (feat >= 1 && feat <= 8) {
+					QColor col = kFaceColours[feat - 1];
+					col.setAlpha(175);
+					p.fillRect(rc, col);
+					p.setPen(kFaceColours[feat - 1].lightness() > 128 ? Qt::black : Qt::white);
+					p.drawText(rc, Qt::AlignCenter, QString::number(feat));
+				}
+			}
+		}
+		p.setPen(QColor(0, 0, 0, 80));
+		for (int i = 0; i <= 8; ++i) {
+			p.drawLine(i * kCell, 0, i * kCell, kCell * 8);
+			p.drawLine(0, i * kCell, kCell * 8, i * kCell);
+		}
+	}
+
+	void mousePressEvent(QMouseEvent *e) override
+	{
+		m_lastR = m_lastC = -1;
+		Paint(e);
+	}
+	void mouseMoveEvent(QMouseEvent *e) override { Paint(e); }
+
+private:
+	static constexpr int kCell = 36;
+	QImage m_face;
+	QStringList m_lines;
+	int m_lastR = -1, m_lastC = -1;
+
+	void Paint(QMouseEvent *e)
+	{
+		if (!onPaint) return;
+		bool right = (e->buttons() & Qt::RightButton) != 0;
+		bool left = (e->buttons() & Qt::LeftButton) != 0;
+		if (!right && !left) return;
+		QPoint pt = e->position().toPoint();
+		int c = pt.x() / kCell, r = pt.y() / kCell;
+		if (pt.x() < 0 || pt.y() < 0 || r > 7 || c > 7) return;
+		if (r == m_lastR && c == m_lastC) return;
+		m_lastR = r;
+		m_lastC = c;
+		onPaint(r, c, right);
+	}
+};
+
 class SkinAvatarDock : public QWidget {
 	Q_OBJECT
 public:
@@ -1781,20 +1870,8 @@ private slots:
 	}
 
 	void OnSourceChanged(int) { if (m_loading) return; m_currentSource = m_sourceCombo->currentText(); LoadFromSource(); }
-
-	void OnFaceCellClicked(int row, int col)
-	{
-		if (m_currentSource.isEmpty()) return;
-		QStringList lines = NormaliseMap(ReadFaceMap());
-		QChar ch = lines[row][col];
-		int f = ch.isDigit() ? ch.digitValue() : 0;
-		f = (f + 1) % 9;
-		lines[row][col] = (f == 0) ? QChar(QLatin1Char('.')) : QChar(QChar::fromLatin1('0' + f));
-		ApplyString("face_map", lines.join(QLatin1Char('\n')));
-		UpdateFaceGrid();
-	}
-
-	void OnClearFace() { ApplyString("face_map", DefaultFaceMap()); UpdateFaceGrid(); }
+	void OnResetFace() { m_lines = NormaliseMap(DefaultFaceMap()); WriteMap(); }
+	void OnClearFace() { m_lines = NormaliseMap(QString()); WriteMap(); }
 	void OnEyeColorClicked()   { PickColour(m_eyeColor,   "eye_color"); }
 	void OnBlinkColorClicked() { PickColour(m_blinkColor, "blink_color"); }
 	void OnMouthColorClicked() { PickColour(m_mouthColor, "mouth_color"); }
@@ -1806,7 +1883,15 @@ private:
 	QString       m_currentSource;
 	QComboBox    *m_sourceCombo   = nullptr;
 	QPushButton  *m_refreshButton = nullptr;
-	QPushButton  *m_faceGrid[8][8] = {};
+	FaceGridWidget *m_grid        = nullptr;
+	QPushButton  *m_partBtn[8]    = {};
+	QPushButton  *m_eraserBtn     = nullptr;
+	QLabel       *m_help          = nullptr;
+	QCheckBox    *m_useMap        = nullptr;
+	QCheckBox    *m_guides        = nullptr;
+	QCheckBox    *m_mirror        = nullptr;
+	QStringList   m_lines;
+	int           m_part          = 1;
 	QPushButton  *m_eyeColorBtn   = nullptr;
 	QPushButton  *m_blinkColorBtn = nullptr;
 	QPushButton  *m_mouthColorBtn = nullptr;
@@ -1842,7 +1927,15 @@ private:
 
 	void BuildUi()
 	{
-		auto *root = new QVBoxLayout(this);
+		auto *outer = new QVBoxLayout(this);
+		outer->setContentsMargins(0, 0, 0, 0);
+		auto *scroll = new QScrollArea(this);
+		scroll->setWidgetResizable(true);
+		scroll->setFrameShape(QFrame::NoFrame);
+		auto *content = new QWidget(scroll);
+		scroll->setWidget(content);
+		outer->addWidget(scroll);
+		auto *root = new QVBoxLayout(content);
 		root->setContentsMargins(8, 8, 8, 8);
 		root->setSpacing(8);
 
@@ -1853,34 +1946,66 @@ private:
 		srcRow->addWidget(m_sourceCombo);
 		m_refreshButton = new QPushButton(tr("\u27F3"), this);
 		m_refreshButton->setFixedWidth(28);
+		m_refreshButton->setToolTip(tr("Refresh the source list and reload the skin preview"));
 		srcRow->addWidget(m_refreshButton);
 		root->addLayout(srcRow);
 		connect(m_sourceCombo, QOverload<int>::of(&QComboBox::currentIndexChanged),
 			this, &SkinAvatarDock::OnSourceChanged);
 		connect(m_refreshButton, &QPushButton::clicked, this, &SkinAvatarDock::RefreshSourceList);
 
-		auto *faceGroup  = new QGroupBox(tr("Face Map (click a cell to cycle parts)"), this);
+		auto *faceGroup  = new QGroupBox(tr("Face editor"), this);
 		auto *faceLayout = new QVBoxLayout(faceGroup);
-		auto *grid       = new QGridLayout();
-		grid->setSpacing(1);
-		for (int r = 0; r < 8; ++r) {
-			for (int c = 0; c < 8; ++c) {
-				auto *btn = new QPushButton(this);
-				btn->setFixedSize(32, 32);
-				btn->setFlat(true);
-				QFont f = btn->font(); f.setPointSize(10); f.setBold(true); btn->setFont(f);
-				grid->addWidget(btn, r, c);
-				m_faceGrid[r][c] = btn;
-				connect(btn, &QPushButton::clicked, this, [this, r, c]() { OnFaceCellClicked(r, c); });
-			}
+
+		m_useMap = new QCheckBox(tr("Use this face map (instead of the simple eye sliders)"), this);
+		faceLayout->addWidget(m_useMap);
+		connect(m_useMap, &QCheckBox::toggled, this, [this](bool on) {
+			if (!m_loading) ApplyInt("face_mode", on ? 1 : 0);
+		});
+
+		faceLayout->addWidget(new QLabel(tr("1. Pick a part"), this));
+		auto *partGrid = new QGridLayout();
+		partGrid->setSpacing(4);
+		for (int i = 0; i < 8; ++i) {
+			auto *btn = new QPushButton(tr(kPartNames[i]), this);
+			btn->setCheckable(true);
+			btn->setCursor(Qt::PointingHandCursor);
+			partGrid->addWidget(btn, i / 2, i % 2);
+			m_partBtn[i] = btn;
+			connect(btn, &QPushButton::clicked, this, [this, i]() { SetPart(i + 1); });
 		}
-		faceLayout->addLayout(grid);
-		auto *hint = new QLabel(tr("Click cycles . \u2192 1 \u2192 ... \u2192 8 \u2192 ."), this);
-		hint->setStyleSheet(QStringLiteral("color:#888; font-size:10px;"));
-		faceLayout->addWidget(hint);
-		auto *clearBtn = new QPushButton(tr("Reset Face"), this);
-		faceLayout->addWidget(clearBtn);
+		m_eraserBtn = new QPushButton(tr("Eraser"), this);
+		m_eraserBtn->setCheckable(true);
+		partGrid->addWidget(m_eraserBtn, 4, 0, 1, 2);
+		connect(m_eraserBtn, &QPushButton::clicked, this, [this]() { SetPart(0); });
+		faceLayout->addLayout(partGrid);
+
+		m_help = new QLabel(this);
+		m_help->setWordWrap(true);
+		m_help->setStyleSheet(QStringLiteral("color:#9aa; font-size:11px;"));
+		faceLayout->addWidget(m_help);
+
+		faceLayout->addWidget(new QLabel(tr("2. Click or drag on the face to paint (right-click erases)"), this));
+		m_grid = new FaceGridWidget(this);
+		m_grid->onPaint = [this](int r, int c, bool erase) { PaintCell(r, c, erase); };
+		faceLayout->addWidget(m_grid, 0, Qt::AlignHCenter);
+
+		m_mirror = new QCheckBox(tr("Mirror to the other side of the face"), this);
+		m_mirror->setChecked(true);
+		faceLayout->addWidget(m_mirror);
+		m_guides = new QCheckBox(tr("Show the map on the avatar in OBS"), this);
+		faceLayout->addWidget(m_guides);
+		connect(m_guides, &QCheckBox::toggled, this, [this](bool on) {
+			if (!m_loading) ApplyBool("guides", on);
+		});
+
+		auto *toolRow = new QHBoxLayout();
+		auto *clearBtn = new QPushButton(tr("Clear all"), this);
+		auto *resetBtn = new QPushButton(tr("Reset to default"), this);
+		toolRow->addWidget(clearBtn);
+		toolRow->addWidget(resetBtn);
+		faceLayout->addLayout(toolRow);
 		connect(clearBtn, &QPushButton::clicked, this, &SkinAvatarDock::OnClearFace);
+		connect(resetBtn, &QPushButton::clicked, this, &SkinAvatarDock::OnResetFace);
 		root->addWidget(faceGroup);
 
 		auto *colGroup  = new QGroupBox(tr("Colors"), this);
@@ -1925,8 +2050,51 @@ private:
 			this, &SkinAvatarDock::OnFxChanged);
 
 		root->addStretch();
-		UpdateFaceGrid();
+		m_lines = NormaliseMap(DefaultFaceMap());
+		m_grid->SetMap(m_lines);
+		SetPart(1);
 		UpdateColorButtons();
+	}
+
+	void SetPart(int part)
+	{
+		m_part = part;
+		for (int i = 0; i < 8; ++i) {
+			const QColor &col = kFaceColours[i];
+			bool on = (part == i + 1);
+			QString fg = col.lightness() > 128 ? QStringLiteral("#000") : QStringLiteral("#fff");
+			m_partBtn[i]->setChecked(on);
+			m_partBtn[i]->setStyleSheet(on ? QStringLiteral("QPushButton { background:%1; color:%2; border:2px solid #fff; padding:4px; }")
+							    .arg(col.name(), fg)
+						       : QStringLiteral("QPushButton { border-left:8px solid %1; padding:4px; }")
+							    .arg(col.name()));
+		}
+		m_eraserBtn->setChecked(part == 0);
+		m_help->setText(part >= 1 && part <= 8 ? tr(kPartHelp[part - 1]) : tr("Eraser: clears the pixels you drag over."));
+	}
+
+	void PaintCell(int r, int c, bool erase)
+	{
+		if (m_currentSource.isEmpty()) return;
+		int f = erase ? 0 : m_part;
+		auto set = [this](int rr, int cc, int ff) {
+			m_lines[rr][cc] = ff == 0 ? QChar(QLatin1Char('.')) : QChar(QChar::fromLatin1('0' + ff));
+		};
+		set(r, c, f);
+		if (m_mirror->isChecked() && c != 7 - c) set(r, 7 - c, f ? kMirrorPart[f] : 0);
+		WriteMap();
+	}
+
+	void WriteMap()
+	{
+		m_grid->SetMap(m_lines);
+		ApplyString("face_map", m_lines.join(QLatin1Char('\n')));
+		if (!m_useMap->isChecked()) {
+			m_loading = true;
+			m_useMap->setChecked(true);
+			m_loading = false;
+			ApplyInt("face_mode", 1);
+		}
 	}
 
 	void LoadFromSource()
@@ -1934,6 +2102,9 @@ private:
 		m_eyeColor   = QColor(0x18, 0x18, 0x18);
 		m_blinkColor = QColor(0x18, 0x18, 0x18);
 		m_mouthColor = QColor(0x10, 0x10, 0x28);
+		QString map = DefaultFaceMap();
+		QString skinPath;
+		bool useMap = false, guides = false;
 		if (!m_currentSource.isEmpty()) {
 			obs_source_t *src = obs_get_source_by_name(m_currentSource.toUtf8().constData());
 			if (src) {
@@ -1945,6 +2116,12 @@ private:
 					m_eyeColor   = QColor(ec & 0xFF, (ec >> 8) & 0xFF, (ec >> 16) & 0xFF);
 					m_blinkColor = QColor(bc & 0xFF, (bc >> 8) & 0xFF, (bc >> 16) & 0xFF);
 					m_mouthColor = QColor(mc & 0xFF, (mc >> 8) & 0xFF, (mc >> 16) & 0xFF);
+					const char *fm = obs_data_get_string(s, "face_map");
+					if (fm && *fm) map = QString::fromUtf8(fm);
+					const char *sp = obs_data_get_string(s, "skin_path");
+					if (sp) skinPath = QString::fromUtf8(sp);
+					useMap = obs_data_get_int(s, "face_mode") == 1;
+					guides = obs_data_get_bool(s, "guides");
 					m_loading = true;
 					m_poseCombo->setCurrentIndex((int)obs_data_get_int(s, "pose"));
 					m_exprCombo->setCurrentIndex((int)obs_data_get_int(s, "expression"));
@@ -1955,7 +2132,24 @@ private:
 				obs_source_release(src);
 			}
 		}
-		UpdateFaceGrid();
+		m_loading = true;
+		m_useMap->setChecked(useMap);
+		m_guides->setChecked(guides);
+		m_loading = false;
+
+		m_lines = NormaliseMap(map);
+		m_grid->SetMap(m_lines);
+
+		QImage face;
+		QImage skin(skinPath);
+		if (!skin.isNull() && skin.width() >= 64) {
+			face = QImage(8, 8, QImage::Format_ARGB32);
+			float k = skin.width() / 64.f;
+			for (int r = 0; r < 8; ++r)
+				for (int c = 0; c < 8; ++c)
+					face.setPixelColor(c, r, skin.pixelColor((int)((8.5f + c) * k), (int)((8.5f + r) * k)));
+		}
+		m_grid->SetFace(face);
 		UpdateColorButtons();
 	}
 
@@ -1966,6 +2160,16 @@ private:
 		if (!src) return;
 		obs_data_t *s = obs_source_get_settings(src);
 		if (s) { obs_data_set_int(s, key, (long long)value); obs_source_update(src, s); obs_data_release(s); }
+		obs_source_release(src);
+	}
+
+	void ApplyBool(const char *key, bool value)
+	{
+		if (m_currentSource.isEmpty() || m_loading) return;
+		obs_source_t *src = obs_get_source_by_name(m_currentSource.toUtf8().constData());
+		if (!src) return;
+		obs_data_t *s = obs_source_get_settings(src);
+		if (s) { obs_data_set_bool(s, key, value); obs_source_update(src, s); obs_data_release(s); }
 		obs_source_release(src);
 	}
 
@@ -1981,47 +2185,6 @@ private:
 			obs_data_release(s);
 		}
 		obs_source_release(src);
-	}
-
-	QString ReadFaceMap()
-	{
-		if (m_currentSource.isEmpty()) return DefaultFaceMap();
-		obs_source_t *src = obs_get_source_by_name(m_currentSource.toUtf8().constData());
-		if (!src) return DefaultFaceMap();
-		QString out = DefaultFaceMap();
-		obs_data_t *s = obs_source_get_settings(src);
-		if (s) {
-			const char *v = obs_data_get_string(s, "face_map");
-			if (v && *v) out = QString::fromUtf8(v);
-			obs_data_release(s);
-		}
-		obs_source_release(src);
-		return out;
-	}
-
-	void UpdateFaceGrid()
-	{
-		QStringList lines = NormaliseMap(ReadFaceMap());
-		for (int r = 0; r < 8; ++r) {
-			for (int c = 0; c < 8; ++c) {
-				QChar ch = lines[r][c];
-				int f = ch.isDigit() ? ch.digitValue() : 0;
-				auto *btn = m_faceGrid[r][c];
-				if (f >= 1 && f <= 8) {
-					const QColor &col = kFaceColours[f - 1];
-					QString fg = (col.lightness() > 128) ? QStringLiteral("#000") : QStringLiteral("#fff");
-					btn->setText(QString::number(f));
-					btn->setStyleSheet(QStringLiteral(
-						"QPushButton { border:1px solid #888; background:%1; color:%2; }")
-						.arg(col.name(), fg));
-				} else {
-					btn->setText(QString());
-					btn->setStyleSheet(QStringLiteral(
-						"QPushButton { border:1px solid #555; background:#2a2a2a; }"
-						"QPushButton:hover { border:1px solid #aaa; }"));
-				}
-			}
-		}
 	}
 
 	void UpdateColorButtons()
