@@ -1736,6 +1736,12 @@ obs_source_info g_info;
 
 } // namespace
 
+#include <QCheckBox>
+#include <QMouseEvent>
+#include <QPainter>
+#include <QScrollArea>
+#include <functional>
+
 /* ===========================================================================
  *  Dock panel  (Q_OBJECT — needs Qt's moc preprocessor)
  * =========================================================================== */
@@ -2210,7 +2216,6 @@ private:
 		UpdateColorButtons();
 	}
 };
-
 /* ===========================================================================
  *  Module entry
  * =========================================================================== */
