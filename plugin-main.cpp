@@ -94,7 +94,7 @@ struct Avatar {
 	gs_texture_t *cape_texture = nullptr;
 	bool show_outer_layer = true;
 	bool skin_layers = true;
-	float layer_depth = 0.25f;
+	float layer_depth = 0.4f;
 	bool cape_enabled = true;
 	float cape_strength = 1.0f;
 	Spring cape_spring;
@@ -431,11 +431,11 @@ void emit_voxel_box(const TexInfo &t, const std::vector<uint8_t> &alpha,
 		float xa = x0 + col * sx, xb = x0 + (col + 1) * sx;
 		float ya = y1 - (row + 1) * step_y, yb = y1 - row * step_y;
 		if (visible(fx, fy))
-			emit_skin_voxel(t, fx, fy, xa, xb, ya, yb, z1 - thick * 0.8f, z1 + thick * 0.2f);
+			emit_skin_voxel(t, fx, fy, xa, xb, ya, yb, z1 - thick * 0.65f, z1 + thick * 0.35f);
 		int by = fy;
 		int bx = tex_x((int)(ux + d + w + d), (int)w, col);
 		if (visible(bx, by))
-			emit_skin_voxel(t, bx, by, x1 - (col + 1) * sx, x1 - col * sx, ya, yb, z0 - thick * 0.2f, z0 + thick * 0.8f);
+			emit_skin_voxel(t, bx, by, x1 - (col + 1) * sx, x1 - col * sx, ya, yb, z0 - thick * 0.35f, z0 + thick * 0.65f);
 	}
 
 	// Top and bottom faces: UV rows run from the rear edge toward the front.
@@ -445,10 +445,10 @@ void emit_voxel_box(const TexInfo &t, const std::vector<uint8_t> &alpha,
 		float xa = x0 + col * sx, xb = x0 + (col + 1) * sx;
 		float za = z0 + row * sz, zb = z0 + (row + 1) * sz;
 		if (visible(tx, ty))
-			emit_skin_voxel(t, tx, ty, xa, xb, y1 - thick * 0.8f, y1 + thick * 0.2f, za, zb);
+			emit_skin_voxel(t, tx, ty, xa, xb, y1 - thick * 0.65f, y1 + thick * 0.35f, za, zb);
 		int bx = tex_x((int)(ux + d + w), (int)w, col);
 		if (visible(bx, ty))
-			emit_skin_voxel(t, bx, ty, xa, xb, y0 - thick * 0.2f, y0 + thick * 0.8f, za, zb);
+			emit_skin_voxel(t, bx, ty, xa, xb, y0 - thick * 0.35f, y0 + thick * 0.65f, za, zb);
 	}
 
 	// Character-left and character-right side faces.
@@ -460,10 +460,10 @@ void emit_voxel_box(const TexInfo &t, const std::vector<uint8_t> &alpha,
 		float za = z0 + col * sz, zb = z0 + (col + 1) * sz;
 		int lx = tex_x(right_u, (int)d, col);
 		if (visible(lx, sy))
-			emit_skin_voxel(t, lx, sy, x0 - thick * 0.2f, x0 + thick * 0.8f, ya, yb, za, zb);
+			emit_skin_voxel(t, lx, sy, x0 - thick * 0.35f, x0 + thick * 0.65f, ya, yb, za, zb);
 		int rx = tex_x(left_u, (int)d, col);
 		if (visible(rx, sy))
-			emit_skin_voxel(t, rx, sy, x1 - thick * 0.8f, x1 + thick * 0.2f, ya, yb, z1 - (col + 1) * sz, z1 - col * sz);
+			emit_skin_voxel(t, rx, sy, x1 - thick * 0.65f, x1 + thick * 0.35f, ya, yb, z1 - (col + 1) * sz, z1 - col * sz);
 	}
 }
 
@@ -887,7 +887,7 @@ void sa_defaults(obs_data_t *s)
 	obs_data_set_default_double(s, "fx_wind", 0.0);
 	obs_data_set_default_bool(s, "show_outer_layer", true);
 	obs_data_set_default_bool(s, "skin_layers", true);
-	obs_data_set_default_double(s, "layer_depth", 0.25);
+	obs_data_set_default_double(s, "layer_depth", 0.4);
 	obs_data_set_default_string(s, "cape_path", "");
 	obs_data_set_default_bool(s, "cape_enabled", true);
 	obs_data_set_default_double(s, "cape_strength", 1.0);
@@ -930,7 +930,7 @@ obs_properties_t *sa_props(void *)
 	obs_properties_t *layers = obs_properties_create();
 	obs_properties_add_bool(layers, "show_outer_layer", "Show outer skin layer");
 	obs_properties_add_bool(layers, "skin_layers", "Enable 3D skin layers");
-	obs_properties_add_float_slider(layers, "layer_depth", "Outer layer thickness", 0.05, 0.8, 0.01);
+	obs_properties_add_float_slider(layers, "layer_depth", "3D pixel depth", 0.05, 0.8, 0.01);
 	obs_properties_add_path(layers, "cape_path", "Cape texture PNG", OBS_PATH_FILE, "PNG image (*.png)", nullptr);
 	obs_properties_add_bool(layers, "cape_enabled", "Enable cape");
 	obs_properties_add_float_slider(layers, "cape_strength", "Cape movement", 0.0, 2.5, 0.05);
@@ -1265,9 +1265,9 @@ void draw_scene(Avatar *a)
 	gs_effect_set_next_sampler(img_p, a->sampler);
 
 	auto parts = [&](int ov) {
-		// A tiny offset keeps the flat overlay from z-fighting with the base skin.
-		// Voxel mode stays anchored to the original body surface.
-		float inf = (ov && !a->skin_layers) ? 0.015f : 0.f;
+		// The flat outer layer sits 0.25 units beyond the base skin.
+		// Voxel mode uses the original body dimensions and its own extrusion depth.
+		float inf = (ov && !a->skin_layers) ? 0.25f : 0.f;
 		float uo = ov ? 16.f : 0.f;
 		root_in();
 
