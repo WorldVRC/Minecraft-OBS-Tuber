@@ -1071,18 +1071,21 @@ void draw_scene(Avatar *a)
 	gs_matrix_identity();
 	gs_matrix_translate3f(0.f, 0.f, -dist);
 	gs_matrix_rotaa4f(1.f, 0.f, 0.f, a->cam_pitch * kPi / 180.f);
-	gs_matrix_rotaa4f(0.f, 1.f, 0.f, a->yaw_eff * kPi / 180.f);
 	gs_matrix_translate3f(0.f, -16.f + 0.5f * P.drop, 0.f);
 
-	auto root_in = [&]() {
-		gs_matrix_push();
-		float offset_x = a->position_x * view_half_width(a) / 100.f;
-		float offset_y = a->position_y * view_half_height(a) / 100.f;
-		gs_matrix_translate3f(offset_x + a->sway_x, offset_y + body_y, 0.f);
-		gs_matrix_translate3f(0.f, 12.f, 0.f);
-		gs_matrix_rotaa4f(0.f, 0.f, 1.f, a->sway_roll);
-		gs_matrix_translate3f(0.f, -12.f, 0.f);
-	};
+auto root_in = [&]() {
+    gs_matrix_push();
+
+    float offset_x = a->position_x * view_half_width(a) / 100.f;
+    float offset_y = a->position_y * view_half_height(a) / 100.f;
+
+    gs_matrix_translate3f(offset_x + a->sway_x, offset_y + body_y, 0.f);
+
+    gs_matrix_translate3f(0.f, 12.f, 0.f);
+    gs_matrix_rotaa4f(0.f, 1.f, 0.f, a->yaw_eff * kPi / 180.f);
+    gs_matrix_rotaa4f(0.f, 0.f, 1.f, a->sway_roll);
+    gs_matrix_translate3f(0.f, -12.f, 0.f);
+};
 	auto upper_in = [&]() {
 		gs_matrix_push();
 		gs_matrix_translate3f(0.f, 12.f + br, 0.f);
@@ -1407,7 +1410,6 @@ void draw_scene(Avatar *a)
 	/* Draw particles on a camera-facing plane spanning the visible canvas. */
 	gs_matrix_push();
 	gs_matrix_translate3f(0.f, 16.f - 0.5f * P.drop, 0.f);
-	gs_matrix_rotaa4f(0.f, 1.f, 0.f, -a->yaw_eff * kPi / 180.f);
 	gs_matrix_rotaa4f(1.f, 0.f, 0.f, -a->cam_pitch * kPi / 180.f);
 	gs_effect_t *fxeff = obs_get_base_effect(OBS_EFFECT_DEFAULT);
 	gs_eparam_t *fximage = gs_effect_get_param_by_name(fxeff, "image");
