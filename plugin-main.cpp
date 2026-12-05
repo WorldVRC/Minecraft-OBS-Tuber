@@ -84,7 +84,7 @@ const int kEyeTypeCount = 7;
 const int kPoseCount = 12;
 const int kExprCount = 8;
 const int kViewCount = 5;
-const int kFxCount = 11;
+const int kFxCount = 12;
 
 const char *kDefaultMap = "........\n"
 			  "........\n"
@@ -467,7 +467,6 @@ void emit_skin_voxel(const TexInfo &t, int px, int py, float x0, float x1,
 	q({x1,y1,z1}, {x1,y1,z0}, {x1,y0,z0}, {x1,y0,z1});
 }
 
-
 void emit_voxel_box(const TexInfo &t, const std::vector<uint8_t> &alpha,
 		    float ux, float uy, float w, float h, float d, V3 c,
 		    float inflation, float depth, bool mirror)
@@ -598,7 +597,6 @@ void emit_voxel_box(const TexInfo &t, const std::vector<uint8_t> &alpha,
 	}
 }
 
-
 void solid_rect(gs_eparam_t *cp, const vec4 &col, float x0, float yt, float x1, float yb, float z)
 {
 	gs_effect_set_vec4(cp, &col);
@@ -679,6 +677,9 @@ gs_texture_t *make_sprite_texture(const std::vector<std::string> &rows, const Pa
 gs_texture_t *make_fallback_sprite(int type)
 {
 	switch (type) {
+	case 2:
+		// Snowflake fallback (used only if spell_0.png / glow_1.png are missing).
+		return make_sprite_texture({".w.", "www", ".w."}, {{'w', 0xFFFFFFFF}});
 	case 3:
 		return make_sprite_texture({".pp.", "pPPp", "pPPp", ".pp."},
 					   {{'p', 0xFFF3A9C6}, {'P', 0xFFFFD6E6}});
@@ -704,6 +705,10 @@ gs_texture_t *make_fallback_sprite(int type)
 	case 10:
 		return make_sprite_texture({"..w..", ".www.", "wwYww", ".www.", "..w.."},
 					   {{'w', 0xFFFFFBE0}, {'Y', 0xFFFFE066}});
+	case 11:
+		// Rune glyph fallback (used only if no sga_*.png files are found).
+		return make_sprite_texture({"..w..", ".w.w.", "w...w", ".www.", "w...w"},
+					   {{'w', 0xFFD8B0FF}});
 	default:
 		return nullptr;
 	}
@@ -728,7 +733,11 @@ void load_fx_textures(Avatar *a, const std::string &directory)
 		for (int i = 0; i < count; ++i) try_file(effect, prefix + std::to_string(i));
 	};
 
-	// Rain (1) and snow (2) are drawn procedurally, like Minecraft's weather streaks and flakes.
+	// Snow (2) uses two provided sprites (falls back to a procedural flake if missing).
+	try_file(2, "spell_0");
+	try_file(2, "glow_1");
+
+	// Rain (1) is still drawn procedurally like Minecraft's weather streaks.
 	try_seq(3, "cherry_", 12);
 	try_seq(4, "leaf_", 12);
 	if (a->fx_textures[4].empty()) try_seq(4, "tinted_leaf_", 12);
@@ -740,7 +749,14 @@ void load_fx_textures(Avatar *a, const std::string &directory)
 	try_file(9, "heart");
 	try_seq(10, "glitter_", 8);
 
-	for (int type = 3; type < kFxCount; ++type) {
+	// Enchanting glyphs (11): sga_a.png .. sga_z.png
+	for (char c = 'a'; c <= 'z'; ++c) {
+		std::string name = "sga_";
+		name += c;
+		try_file(11, name);
+	}
+
+	for (int type = 2; type < kFxCount; ++type) {
 		if (!a->fx_textures[type].empty()) continue;
 		gs_texture_t *tex = make_fallback_sprite(type);
 		if (tex) a->fx_textures[type].push_back(tex);
@@ -750,14 +766,14 @@ void load_fx_textures(Avatar *a, const std::string &directory)
 
 int fx_base_count(int type)
 {
-	static const int n[kFxCount] = {0, 220, 160, 55, 45, 60, 26, 34, 80, 12, 30};
+	static const int n[kFxCount] = {0, 220, 160, 55, 45, 60, 26, 34, 80, 12, 30, 20};
 	return n[type];
 }
 
 // How wide the sprite is in avatar units (1 unit = 1 skin pixel), before the Size slider.
 float fx_nominal_width(int type)
 {
-	static const float w[kFxCount] = {0.f, 0.5f, 1.f, 4.2f, 4.8f, 3.2f, 2.6f, 2.4f, 3.f, 7.5f, 3.8f};
+	static const float w[kFxCount] = {0.f, 0.5f, 2.f, 4.2f, 4.8f, 3.2f, 2.6f, 2.4f, 3.f, 7.5f, 3.8f, 5.f};
 	return w[type];
 }
 
@@ -769,9 +785,11 @@ vec4 fx_tint(int type, int ci)
 	static const float sparkle[2][3] = {{1.f, 1.f, 0.92f}, {1.f, 0.92f, 0.55f}};
 	vec4 v;
 	vec4_set(&v, 1.f, 1.f, 1.f, 1.f);
-	if (type == 4) vec4_set(&v, leaves[ci % 4][0], leaves[ci % 4][1], leaves[ci % 4][2], 1.f);
-	else if (type == 8) vec4_set(&v, confetti[ci % 6][0], confetti[ci % 6][1], confetti[ci % 6][2], 1.f);
+	if (type == 2)       vec4_set(&v, 0.92f, 0.96f, 1.f, 1.f);          // snow: bluish white
+	else if (type == 4)  vec4_set(&v, leaves[ci % 4][0], leaves[ci % 4][1], leaves[ci % 4][2], 1.f);
+	else if (type == 8)  vec4_set(&v, confetti[ci % 6][0], confetti[ci % 6][1], confetti[ci % 6][2], 1.f);
 	else if (type == 10) vec4_set(&v, sparkle[ci % 2][0], sparkle[ci % 2][1], sparkle[ci % 2][2], 1.f);
+	else if (type == 11) vec4_set(&v, 0.78f, 0.62f, 1.f, 1.f);           // enchant: violet
 	return v;
 }
 
@@ -793,7 +811,7 @@ void fx_spawn(Avatar *a, Particle &p, bool initial)
 	auto top = [&]() { return initial ? rnd(-hh, hh) : hh + 6.f; };
 	switch (ty) {
 	case 1: p.y = top(); p.vy = -rnd(110.f, 150.f); break;
-	case 2: p.y = top(); p.vy = -rnd(10.f, 18.f); break;
+	case 2: p.y = top(); p.vy = -rnd(10.f, 18.f); p.spin = rnd(-1.f, 1.f); break;
 	case 3: p.y = top(); p.vy = -rnd(5.f, 9.f); p.spin = rnd(-1.5f, 1.5f); break;
 	case 4: p.y = top(); p.vy = -rnd(7.f, 12.f); p.spin = rnd(-2.5f, 2.5f); break;
 	case 5:
@@ -824,6 +842,15 @@ void fx_spawn(Avatar *a, Particle &p, bool initial)
 		p.vy = rnd(0.5f, 2.f);
 		p.life = p.maxlife = rnd(1.0f, 2.2f);
 		if (initial) p.life *= rnd(0.05f, 1.f);
+		break;
+	case 11:
+		p.z = rnd(-4.f, zmax * 0.9f);
+		p.x = rnd(-16.f, 16.f);
+		p.y = initial ? rnd(-20.f, 24.f) : rnd(-20.f, -10.f);
+		p.vy = rnd(2.f, 5.f);
+		p.spin = rnd(-0.8f, 0.8f);
+		p.life = p.maxlife = rnd(2.0f, 4.0f);
+		if (initial) p.life *= rnd(0.1f, 1.f);
 		break;
 	default: break;
 	}
@@ -898,6 +925,12 @@ void fx_update(Avatar *a, float dt)
 			p.y += p.vy * d;
 			if (p.life <= 0.f) fx_spawn(a, p, false);
 			break;
+		case 11:
+			p.life -= d;
+			p.y += p.vy * d;
+			p.x += (std::sin(t * 1.3f + p.seed) * 1.5f + w * 3.f) * d;
+			if (p.life <= 0.f) fx_spawn(a, p, false);
+			break;
 		default: break;
 		}
 		if (p.x > hw + 2.f) p.x = -hw - 2.f;
@@ -934,6 +967,9 @@ void fx_look(const Avatar *a, const Particle &p, float &scale, float &alpha)
 		alpha = std::min(1.f, env * 2.f);
 		break;
 	}
+	case 11:
+		alpha = std::min(std::min(1.f, age * 4.f), std::min(1.f, f * 3.f));
+		break;
 	default: break;
 	}
 }
@@ -995,28 +1031,22 @@ void fx_draw(Avatar *a, gs_effect_t *def_eff)
 	for (const Particle &p : a->particles) order.push_back(&p);
 	std::sort(order.begin(), order.end(), [](const Particle *l, const Particle *r) { return l->z < r->z; });
 
-	if (ty == 1 || ty == 2) {
+	if (ty == 1) {
 		gs_effect_t *solid = obs_get_base_effect(OBS_EFFECT_SOLID);
 		gs_eparam_t *cp = gs_effect_get_param_by_name(solid, "color");
 		while (gs_effect_loop(solid, "Solid")) {
 			for (const Particle *p : order) {
 				const float comp = std::max(0.2f, (dist - p->z) / dist);
+				const float len = 6.f * p->size * S * comp;
+				const float wid = 0.5f * S * comp;
+				const float rot = std::atan2(p->vx, -p->vy);
 				vec4 col;
-				if (ty == 1) {
-					const float len = 6.f * p->size * S * comp;
-					const float wid = 0.5f * S * comp;
-					const float rot = std::atan2(p->vx, -p->vy);
-					vec4_set(&col, 0.72f, 0.82f, 1.f, 0.38f);
-					solid_quad(cp, col, p->x, p->y, p->z, wid, len, rot);
-					vec4_set(&col, 0.85f, 0.92f, 1.f, 0.7f);
-					const float off = len * 0.3f;
-					solid_quad(cp, col, p->x + std::sin(rot) * off, p->y - std::cos(rot) * off, p->z + 0.01f,
-						   wid, len * 0.4f, rot);
-				} else {
-					const float sz = 1.f * p->size * S * comp;
-					vec4_set(&col, 1.f, 1.f, 1.f, 0.92f);
-					solid_quad(cp, col, p->x, p->y, p->z, sz, sz, 0.f);
-				}
+				vec4_set(&col, 0.72f, 0.82f, 1.f, 0.38f);
+				solid_quad(cp, col, p->x, p->y, p->z, wid, len, rot);
+				vec4_set(&col, 0.85f, 0.92f, 1.f, 0.7f);
+				const float off = len * 0.3f;
+				solid_quad(cp, col, p->x + std::sin(rot) * off, p->y - std::cos(rot) * off, p->z + 0.01f,
+					   wid, len * 0.4f, rot);
 			}
 		}
 		return;
@@ -1354,7 +1384,7 @@ obs_properties_t *sa_props(void *)
 	obs_properties_t *fx = obs_properties_create();
 	obs_property_t *ft = obs_properties_add_list(fx, "fx_type", "Effect", OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_INT);
 	const char *fnames[kFxCount] = {"None", "Rain", "Snow", "Sakura petals", "Autumn leaves", "Embers",
-					"Fireflies", "Bubbles", "Confetti", "Hearts", "Sparkles"};
+					"Fireflies", "Bubbles", "Confetti", "Hearts", "Sparkles", "Enchanting glyphs"};
 	for (int i = 0; i < kFxCount; i++) obs_property_list_add_int(ft, fnames[i], i);
 	obs_properties_add_path(fx, "particle_dir", "Minecraft particle texture folder (optional)", OBS_PATH_DIRECTORY, nullptr, nullptr);
 	obs_properties_add_float_slider(fx, "fx_density", "Amount", 0.1, 2.5, 0.05);
@@ -1576,6 +1606,63 @@ void sa_tick(void *data, float dt)
 }
 
 struct Box { float c0 = 99.f, r0 = 99.f, c1 = -99.f, r1 = -99.f; bool ok = false; };
+
+// Minecraft-style cape: a 10x16x1 cuboid that hangs from the shoulder line
+// (avatar y=24) just behind the torso (z=-2).  The hinge rotates the cape
+// out from the body by cape_spring.x.  The front face (against the body)
+// uses the standard cape atlas at (12,1)-(22,17), the rear face (visible
+// from behind) uses (1,1)-(11,17), the two side faces use (0,1)-(1,17)
+// and (11,1)-(12,17), and the top uses (1,0)-(11,1).  Caller is already
+// inside a Draw effect loop.
+void draw_cape(Avatar *a, gs_effect_t *eff)
+{
+	if (!a->cape_enabled || !a->cape_texture) return;
+	const float aw = (float)gs_texture_get_width(a->cape_texture);
+	const float ah = (float)gs_texture_get_height(a->cape_texture);
+	if (aw < 1.f || ah < 1.f) return;
+
+	gs_eparam_t *img = gs_effect_get_param_by_name(eff, "image");
+	gs_effect_set_texture(img, a->cape_texture);
+	gs_effect_set_next_sampler(img, a->sampler);
+
+	const float x0 = -5.f, x1 = 5.f;
+	const float y0 = -16.f, y1 = 0.f;
+	const float z0 = -0.5f, z1 = 0.5f;
+	const float ku = 1.f / 64.f;
+	const float kv = 1.f / 32.f;
+
+	gs_matrix_push();
+	gs_matrix_translate3f(0.f, 24.f, -2.5f);
+	gs_matrix_rotaa4f(1.f, 0.f, 0.f, a->cape_spring.x);
+
+	gs_render_start(true);
+	// Rear face (visible from behind)
+	emit_quad({x1, y1, z0}, {x0, y1, z0}, {x0, y0, z0}, {x1, y0, z0},
+		  1 * ku, 1 * kv, 11 * ku, 17 * kv);
+	// Front face (inner surface, against the body)
+	emit_quad({x0, y1, z1}, {x1, y1, z1}, {x1, y0, z1}, {x0, y0, z1},
+		  12 * ku, 1 * kv, 22 * ku, 17 * kv);
+	// Right side (character's right, +X)
+	emit_quad({x1, y1, z1}, {x1, y1, z0}, {x1, y0, z0}, {x1, y0, z1},
+		  11 * ku, 1 * kv, 12 * ku, 17 * kv);
+	// Left side (character's left, -X)
+	emit_quad({x0, y1, z0}, {x0, y1, z1}, {x0, y0, z1}, {x0, y0, z0},
+		  0 * ku, 1 * kv, 1 * ku, 17 * kv);
+	// Top
+	emit_quad({x1, y1, z0}, {x0, y1, z0}, {x0, y1, z1}, {x1, y1, z1},
+		  1 * ku, 0 * kv, 11 * ku, 1 * kv);
+	// Bottom
+	emit_quad({x1, y0, z0}, {x0, y0, z0}, {x0, y0, z1}, {x1, y0, z1},
+		  1 * ku, 17 * kv, 11 * ku, 18 * kv);
+	gs_vertbuffer_t *vb = gs_render_save();
+	if (vb) {
+		gs_load_vertexbuffer(vb);
+		gs_draw(GS_TRIS, 0, 0);
+		gs_vertexbuffer_destroy(vb);
+	}
+
+	gs_matrix_pop();
+}
 
 void draw_scene(Avatar *a)
 {
@@ -1998,60 +2085,15 @@ void draw_scene(Avatar *a)
 		}
 	}
 
-	/* Minecraft-style cape: a 10x16x1 cuboid with the standard 64x32
-	 * cape atlas.  The rear panel uses (1,1)-(11,17), the lining uses
-	 * (12,1)-(22,17), and the narrow strips wrap the four edges. */
 	if (a->cape_enabled && a->cape_texture) {
-		gs_matrix_push();
-		root_in();
-		upper_in();
-		// Pivot at the shoulder line.  The cape's inner face sits 0.35 units
-		// behind the torso, so even the full 1-unit thickness stays outside it.
-		gs_matrix_translate3f(0.f, 24.0f, -2.35f);
-		gs_matrix_rotaa4f(1.f, 0.f, 0.f, a->cape_spring.x);
-		gs_effect_set_texture(img_p, a->cape_texture);
-		gs_effect_set_next_sampler(img_p, a->sampler);
 		while (gs_effect_loop(eff, "Draw")) {
-			const float x0 = -5.0f, x1 = 5.0f;
-			const float y0 = -16.0f, y1 = 0.0f;
-			const float z0 = -1.0f, z1 = 0.0f;
-			auto uv = [](float px, float py) {
-				return std::pair<float, float>(px / 64.0f, py / 32.0f);
-			};
-			auto face = [&](V3 a0, V3 b0, V3 c0, V3 d0,
-					float u, float v, float w, float h) {
-				auto p0 = uv(u, v), p1 = uv(u + w, v + h);
-				emit_quad(a0, b0, c0, d0, p0.first, p0.second, p1.first, p1.second);
-			};
-			gs_render_start(true);
-			// Outside/rear face, visible when looking at the character's back.
-			face({x0,y1,z0}, {x1,y1,z0}, {x1,y0,z0}, {x0,y0,z0}, 1.f, 1.f, 10.f, 16.f);
-			// Inside/lining face, visible if the cape swings around.
-			face({x1,y1,z1}, {x0,y1,z1}, {x0,y0,z1}, {x1,y0,z1}, 12.f, 1.f, 10.f, 16.f);
-			// Top and bottom hems.
-			face({x0,y1,z1}, {x1,y1,z1}, {x1,y1,z0}, {x0,y1,z0}, 1.f, 0.f, 10.f, 1.f);
-			face({x0,y0,z0}, {x1,y0,z0}, {x1,y0,z1}, {x0,y0,z1}, 11.f, 0.f, 10.f, 1.f);
-			// Left and right narrow edge strips.
-			face({x0,y1,z0}, {x0,y1,z1}, {x0,y0,z1}, {x0,y0,z0}, 0.f, 1.f, 1.f, 16.f);
-			face({x1,y1,z1}, {x1,y1,z0}, {x1,y0,z0}, {x1,y0,z1}, 11.f, 1.f, 1.f, 16.f);
-			gs_vertbuffer_t *cape_vb = gs_render_save();
-			if (cape_vb) {
-				gs_load_vertexbuffer(cape_vb);
-				gs_draw(GS_TRIS, 0, 0);
-				gs_vertexbuffer_destroy(cape_vb);
-			}
+			draw_cape(a, eff);
 		}
-		gs_matrix_pop();
-		gs_matrix_pop();
-		gs_matrix_pop();
 	}
 
-	/* Particles live on a camera-facing plane through the avatar's centre. */
-	gs_matrix_push();
-	gs_matrix_translate3f(0.f, 16.f - 0.5f * P.drop, 0.f);
-	gs_matrix_rotaa4f(1.f, 0.f, 0.f, -a->cam_pitch * kPi / 180.f);
-	fx_draw(a, obs_get_base_effect(OBS_EFFECT_DEFAULT));
-	gs_matrix_pop();
+	// Particles are drawn last so any particle in front of the avatar
+	// shows through with proper alpha blending.
+	fx_draw(a, eff);
 
 	gs_matrix_pop();
 	gs_projection_pop();
@@ -2060,599 +2102,69 @@ void draw_scene(Avatar *a)
 void sa_render(void *data, gs_effect_t *)
 {
 	Avatar *a = static_cast<Avatar *>(data);
-	if (!a->img_loaded || !a->skin_texture) return;
-	if (!a->render) a->render = gs_texrender_create(GS_RGBA, GS_Z24_S8);
-
-	gs_texrender_reset(a->render);
-	if (gs_texrender_begin(a->render, a->width, a->height)) {
-		vec4 clear;
-		vec4_zero(&clear);
-		gs_clear(GS_CLEAR_COLOR | GS_CLEAR_DEPTH, &clear, 1.f, 0);
-		gs_enable_depth_test(true);
-		gs_depth_function(GS_LEQUAL);
-		gs_set_cull_mode(GS_NEITHER);
-		gs_blend_state_push();
-		gs_blend_function_separate(GS_BLEND_SRCALPHA, GS_BLEND_INVSRCALPHA, GS_BLEND_ONE, GS_BLEND_INVSRCALPHA);
-		draw_scene(a);
-		gs_blend_state_pop();
-		gs_enable_depth_test(false);
-		gs_texrender_end(a->render);
-	}
-
-	gs_texture_t *tex = gs_texrender_get_texture(a->render);
-	if (!tex) return;
-	gs_effect_t *eff = obs_get_base_effect(OBS_EFFECT_DEFAULT);
-	gs_eparam_t *p = gs_effect_get_param_by_name(eff, "image");
-	gs_effect_set_texture(p, tex);
-	gs_blend_state_push();
-	gs_blend_function(GS_BLEND_ONE, GS_BLEND_INVSRCALPHA);
-	while (gs_effect_loop(eff, "Draw"))
-		gs_draw_sprite(tex, GS_FLIP_V, a->width, a->height);
-	gs_blend_state_pop();
+	if (!a->skin_texture) return;
+	gs_viewport_push();
+	gs_set_viewport(0, 0, (int)a->width, (int)a->height);
+	draw_scene(a);
+	gs_viewport_pop();
 }
 
-obs_source_info g_info;
+/* ---------- cursor polling ---------- */
+void update_cursor_position()
+{
+	if (!QGuiApplication::instance()) return;
+	const QPoint pos = QCursor::pos();
+	const int mode = g_cursor_mode.load();
+	QRect geom;
+	if (mode == 2) {
+		QScreen *s = QGuiApplication::primaryScreen();
+		if (!s) return;
+		geom = s->geometry();
+	} else if (mode == 1) {
+		geom = QRect();
+		for (QScreen *s : QGuiApplication::screens())
+			geom = geom.united(s->geometry());
+	} else {
+		QScreen *s = QGuiApplication::screenAt(pos);
+		if (!s) s = QGuiApplication::primaryScreen();
+		if (!s) return;
+		geom = s->geometry();
+	}
+	if (geom.width() <= 0 || geom.height() <= 0) return;
+	const float nx = (pos.x() - geom.x()) / (float)geom.width() * 2.f - 1.f;
+	const float ny = (pos.y() - geom.y()) / (float)geom.height() * 2.f - 1.f;
+	g_cursor_x.store(std::clamp(nx, -1.f, 1.f));
+	g_cursor_y.store(std::clamp(ny, -1.f, 1.f));
+}
 
+/* ---------- registration ---------- */
 } // namespace
 
-#include <QCheckBox>
-#include <QMouseEvent>
-#include <QPainter>
-#include <QScrollArea>
-#include <functional>
-
-/* ===========================================================================
- *  Dock panel  (Q_OBJECT — needs Qt's moc preprocessor)
- * =========================================================================== */
-static const QColor kFaceColours[8] = {
-	QColor(255,  77, 154), QColor( 77, 154, 255), QColor(255, 204,  51), QColor(179, 136, 255),
-	QColor(  0, 229, 255), QColor( 51, 224, 122), QColor(255, 138,  31), QColor(127, 233, 255)
+struct obs_source_info skin_avatar_info = {
+	.id = "skin_avatar",
+	.type = OBS_SOURCE_TYPE_INPUT,
+	.output_flags = OBS_SOURCE_VIDEO | OBS_SOURCE_CUSTOM_DRAW | OBS_SOURCE_SRGB,
+	.get_name = sa_name,
+	.create = sa_create,
+	.destroy = sa_destroy,
+	.update = sa_update,
+	.get_defaults = sa_defaults,
+	.get_properties = sa_props,
+	.get_width = sa_width,
+	.get_height = sa_height,
+	.video_tick = sa_tick,
+	.video_render = sa_render,
 };
 
-static const char *const kPartNames[8] = {"Right eye", "Left eye", "Right brow", "Left brow",
-					  "Mouth", "Wide mouth", "Right pupil", "Left pupil"};
-
-static const char *const kPartHelp[8] = {
-	"Right eye: closes when you blink. Paint every pixel of the eye on the left of the screen.",
-	"Left eye: closes when you blink. Paint every pixel of the eye on the right of the screen.",
-	"Right brow: lifts up one pixel when you get loud.",
-	"Left brow: lifts up one pixel when you get loud.",
-	"Mouth: these pixels fill in dark while you talk.",
-	"Wide mouth: extra pixels that only fill in when you talk loudly.",
-	"Right pupil: slides around inside the eye to look left, right, up and down. Paint it on top of the eye area.",
-	"Left pupil: slides around inside the eye to look left, right, up and down. Paint it on top of the eye area."
-};
-
-static const int kMirrorPart[9] = {0, 2, 1, 4, 3, 5, 6, 8, 7};
-
-class FaceGridWidget : public QWidget {
-public:
-	std::function<void(int, int, bool)> onPaint;
-
-	explicit FaceGridWidget(QWidget *parent = nullptr) : QWidget(parent)
-	{
-		setFixedSize(kCell * 8, kCell * 8);
-		for (int i = 0; i < 8; ++i) m_lines.append(QString(8, QLatin1Char('.')));
-		setCursor(Qt::CrossCursor);
-	}
-
-	void SetFace(const QImage &face) { m_face = face; update(); }
-	void SetMap(const QStringList &lines) { m_lines = lines; update(); }
-
-protected:
-	void paintEvent(QPaintEvent *) override
-	{
-		QPainter p(this);
-		QFont f = p.font();
-		f.setBold(true);
-		f.setPointSize(11);
-		p.setFont(f);
-		for (int r = 0; r < 8; ++r) {
-			for (int c = 0; c < 8; ++c) {
-				QRect rc(c * kCell, r * kCell, kCell, kCell);
-				p.fillRect(rc, m_face.isNull() ? QColor(70, 70, 70) : m_face.pixelColor(c, r));
-				QChar ch = (r < m_lines.size() && c < m_lines[r].size()) ? m_lines[r][c] : QChar('.');
-				int feat = ch.isDigit() ? ch.digitValue() : 0;
-				if (feat >= 1 && feat <= 8) {
-					QColor col = kFaceColours[feat - 1];
-					col.setAlpha(175);
-					p.fillRect(rc, col);
-					p.setPen(kFaceColours[feat - 1].lightness() > 128 ? Qt::black : Qt::white);
-					p.drawText(rc, Qt::AlignCenter, QString::number(feat));
-				}
-			}
-		}
-		p.setPen(QColor(0, 0, 0, 80));
-		for (int i = 0; i <= 8; ++i) {
-			p.drawLine(i * kCell, 0, i * kCell, kCell * 8);
-			p.drawLine(0, i * kCell, kCell * 8, i * kCell);
-		}
-	}
-
-	void mousePressEvent(QMouseEvent *e) override
-	{
-		m_lastR = m_lastC = -1;
-		Paint(e);
-	}
-	void mouseMoveEvent(QMouseEvent *e) override { Paint(e); }
-
-private:
-	static constexpr int kCell = 36;
-	QImage m_face;
-	QStringList m_lines;
-	int m_lastR = -1, m_lastC = -1;
-
-	void Paint(QMouseEvent *e)
-	{
-		if (!onPaint) return;
-		bool right = (e->buttons() & Qt::RightButton) != 0;
-		bool left = (e->buttons() & Qt::LeftButton) != 0;
-		if (!right && !left) return;
-		QPoint pt = e->position().toPoint();
-		int c = pt.x() / kCell, r = pt.y() / kCell;
-		if (pt.x() < 0 || pt.y() < 0 || r > 7 || c > 7) return;
-		if (r == m_lastR && c == m_lastC) return;
-		m_lastR = r;
-		m_lastC = c;
-		onPaint(r, c, right);
-	}
-};
-
-class SkinAvatarDock : public QWidget {
-	Q_OBJECT
-public:
-	explicit SkinAvatarDock(QWidget *parent = nullptr) : QWidget(parent)
-	{
-		BuildUi();
-		RefreshSourceList();
-	}
-	~SkinAvatarDock() override = default;
-
-private slots:
-	void RefreshSourceList()
-	{
-		m_loading = true;
-		m_sourceCombo->clear();
-		struct Ctx { QStringList names; } ctx;
-		obs_enum_sources([](void *p, obs_source_t *s) -> bool {
-			auto *c = static_cast<Ctx *>(p);
-			const char *id = obs_source_get_id(s);
-			if (id && std::strcmp(id, kSourceId) == 0) {
-				const char *n = obs_source_get_name(s);
-				if (n && *n) c->names.append(QString::fromUtf8(n));
-			}
-			return true;
-		}, &ctx);
-		for (const QString &n : ctx.names) m_sourceCombo->addItem(n);
-		int idx = m_sourceCombo->findText(m_currentSource);
-		if (idx >= 0) m_sourceCombo->setCurrentIndex(idx);
-		else if (m_sourceCombo->count() > 0) {
-			m_sourceCombo->setCurrentIndex(0);
-			m_currentSource = m_sourceCombo->itemText(0);
-		} else m_currentSource.clear();
-		m_loading = false;
-		LoadFromSource();
-	}
-
-	void OnSourceChanged(int) { if (m_loading) return; m_currentSource = m_sourceCombo->currentText(); LoadFromSource(); }
-	void OnResetFace() { m_lines = NormaliseMap(DefaultFaceMap()); WriteMap(); }
-	void OnClearFace() { m_lines = NormaliseMap(QString()); WriteMap(); }
-	void OnEyeColorClicked()   { PickColour(m_eyeColor,   "eye_color"); }
-	void OnBlinkColorClicked() { PickColour(m_blinkColor, "blink_color"); }
-	void OnMouthColorClicked() { PickColour(m_mouthColor, "mouth_color"); }
-	void OnPoseChanged(int i)  { if (!m_loading) ApplyInt("pose", i); }
-	void OnExpressionChanged(int i) { if (!m_loading) ApplyInt("expression", i); }
-	void OnFxChanged(int i)    { if (!m_loading) ApplyInt("fx_type", i); }
-
-private:
-	QString       m_currentSource;
-	QComboBox    *m_sourceCombo   = nullptr;
-	QPushButton  *m_refreshButton = nullptr;
-	FaceGridWidget *m_grid        = nullptr;
-	QPushButton  *m_partBtn[8]    = {};
-	QPushButton  *m_eraserBtn     = nullptr;
-	QLabel       *m_help          = nullptr;
-	QCheckBox    *m_useMap        = nullptr;
-	QCheckBox    *m_guides        = nullptr;
-	QCheckBox    *m_mirror        = nullptr;
-	QStringList   m_lines;
-	int           m_part          = 1;
-	QPushButton  *m_eyeColorBtn   = nullptr;
-	QPushButton  *m_blinkColorBtn = nullptr;
-	QPushButton  *m_mouthColorBtn = nullptr;
-	QColor        m_eyeColor   = QColor(0x18, 0x18, 0x18);
-	QColor        m_blinkColor = QColor(0x18, 0x18, 0x18);
-	QColor        m_mouthColor = QColor(0x10, 0x10, 0x28);
-	QComboBox    *m_poseCombo = nullptr;
-	QComboBox    *m_exprCombo = nullptr;
-	QComboBox    *m_fxCombo   = nullptr;
-	bool          m_loading   = false;
-
-	static QString DefaultFaceMap()
-	{
-		return QStringLiteral("........\n........\n........\n........\n"
-				      ".17..82.\n........\n..5555..\n...66...");
-	}
-
-	static QStringList NormaliseMap(const QString &raw)
-	{
-		QStringList lines = raw.split(QLatin1Char('\n'));
-		while (lines.size() < 8) lines.append(QString(8, QLatin1Char('.')));
-		for (int i = 0; i < 8; ++i) {
-			if (lines[i].size() < 8) lines[i] += QString(8 - lines[i].size(), QLatin1Char('.'));
-			else if (lines[i].size() > 8) lines[i] = lines[i].left(8);
-		}
-		return lines.mid(0, 8);
-	}
-
-	static uint32_t PackColour(const QColor &c)
-	{
-		return 0xFF000000u | (uint32_t(c.red())) | (uint32_t(c.green()) << 8) | (uint32_t(c.blue()) << 16);
-	}
-
-	void BuildUi()
-	{
-		auto *outer = new QVBoxLayout(this);
-		outer->setContentsMargins(0, 0, 0, 0);
-		auto *scroll = new QScrollArea(this);
-		scroll->setWidgetResizable(true);
-		scroll->setFrameShape(QFrame::NoFrame);
-		auto *content = new QWidget(scroll);
-		scroll->setWidget(content);
-		outer->addWidget(scroll);
-		auto *root = new QVBoxLayout(content);
-		root->setContentsMargins(8, 8, 8, 8);
-		root->setSpacing(8);
-
-		auto *srcRow = new QHBoxLayout();
-		srcRow->addWidget(new QLabel(tr("Avatar Source:"), this));
-		m_sourceCombo = new QComboBox(this);
-		m_sourceCombo->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
-		srcRow->addWidget(m_sourceCombo);
-		m_refreshButton = new QPushButton(tr("\u27F3"), this);
-		m_refreshButton->setFixedWidth(28);
-		m_refreshButton->setToolTip(tr("Refresh the source list and reload the skin preview"));
-		srcRow->addWidget(m_refreshButton);
-		root->addLayout(srcRow);
-		connect(m_sourceCombo, QOverload<int>::of(&QComboBox::currentIndexChanged),
-			this, &SkinAvatarDock::OnSourceChanged);
-		connect(m_refreshButton, &QPushButton::clicked, this, &SkinAvatarDock::RefreshSourceList);
-
-		auto *faceGroup  = new QGroupBox(tr("Face editor"), this);
-		auto *faceLayout = new QVBoxLayout(faceGroup);
-
-		m_useMap = new QCheckBox(tr("Use this face map (simple eyes and mouth fill in anything it leaves empty)"), this);
-		faceLayout->addWidget(m_useMap);
-		connect(m_useMap, &QCheckBox::toggled, this, [this](bool on) {
-			if (!m_loading) ApplyInt("face_mode", on ? 1 : 0);
-		});
-
-		faceLayout->addWidget(new QLabel(tr("1. Pick a part"), this));
-		auto *partGrid = new QGridLayout();
-		partGrid->setSpacing(4);
-		for (int i = 0; i < 8; ++i) {
-			auto *btn = new QPushButton(QStringLiteral("%1   %2").arg(i + 1).arg(tr(kPartNames[i])), this);
-			btn->setCheckable(true);
-			btn->setCursor(Qt::PointingHandCursor);
-			partGrid->addWidget(btn, i / 2, i % 2);
-			m_partBtn[i] = btn;
-			connect(btn, &QPushButton::clicked, this, [this, i]() { SetPart(i + 1); });
-		}
-		m_eraserBtn = new QPushButton(tr("Eraser"), this);
-		m_eraserBtn->setCheckable(true);
-		partGrid->addWidget(m_eraserBtn, 4, 0, 1, 2);
-		connect(m_eraserBtn, &QPushButton::clicked, this, [this]() { SetPart(0); });
-		faceLayout->addLayout(partGrid);
-
-		m_help = new QLabel(this);
-		m_help->setWordWrap(true);
-		m_help->setStyleSheet(QStringLiteral("color:#9aa; font-size:11px;"));
-		faceLayout->addWidget(m_help);
-
-		faceLayout->addWidget(new QLabel(tr("2. Click or drag on the face to paint (right-click erases)"), this));
-		m_grid = new FaceGridWidget(this);
-		m_grid->onPaint = [this](int r, int c, bool erase) { PaintCell(r, c, erase); };
-		faceLayout->addWidget(m_grid, 0, Qt::AlignHCenter);
-
-		m_mirror = new QCheckBox(tr("Mirror to the other side of the face"), this);
-		m_mirror->setChecked(true);
-		faceLayout->addWidget(m_mirror);
-		m_guides = new QCheckBox(tr("Show the map on the avatar in OBS"), this);
-		faceLayout->addWidget(m_guides);
-		connect(m_guides, &QCheckBox::toggled, this, [this](bool on) {
-			if (!m_loading) ApplyBool("guides", on);
-		});
-
-		auto *toolRow = new QHBoxLayout();
-		auto *clearBtn = new QPushButton(tr("Clear all"), this);
-		auto *resetBtn = new QPushButton(tr("Reset to default"), this);
-		toolRow->addWidget(clearBtn);
-		toolRow->addWidget(resetBtn);
-		faceLayout->addLayout(toolRow);
-		connect(clearBtn, &QPushButton::clicked, this, &SkinAvatarDock::OnClearFace);
-		connect(resetBtn, &QPushButton::clicked, this, &SkinAvatarDock::OnResetFace);
-		root->addWidget(faceGroup);
-
-		auto *colGroup  = new QGroupBox(tr("Colors"), this);
-		auto *colLayout = new QHBoxLayout(colGroup);
-		m_eyeColorBtn   = new QPushButton(tr("Eye"), this);
-		m_blinkColorBtn = new QPushButton(tr("Blink"), this);
-		m_mouthColorBtn = new QPushButton(tr("Mouth"), this);
-		colLayout->addWidget(m_eyeColorBtn);
-		colLayout->addWidget(m_blinkColorBtn);
-		colLayout->addWidget(m_mouthColorBtn);
-		root->addWidget(colGroup);
-		connect(m_eyeColorBtn,   &QPushButton::clicked, this, &SkinAvatarDock::OnEyeColorClicked);
-		connect(m_blinkColorBtn, &QPushButton::clicked, this, &SkinAvatarDock::OnBlinkColorClicked);
-		connect(m_mouthColorBtn, &QPushButton::clicked, this, &SkinAvatarDock::OnMouthColorClicked);
-
-		auto *presetGroup = new QGroupBox(tr("Presets"), this);
-		auto *presetGrid  = new QGridLayout(presetGroup);
-		presetGrid->setColumnStretch(1, 1);
-		presetGrid->addWidget(new QLabel(tr("Pose:"), this), 0, 0);
-		m_poseCombo = new QComboBox(this);
-		m_poseCombo->addItems({tr("Standing"), tr("Sitting"), tr("Wave"), tr("Cheer"), tr("Shrug"),
-				       tr("Hands on hips"), tr("Arms crossed"), tr("Thinking"), tr("Dozing"),
-				       tr("Lean forward"), tr("Hop"), tr("Float")});
-		presetGrid->addWidget(m_poseCombo, 0, 1);
-		presetGrid->addWidget(new QLabel(tr("Expression:"), this), 1, 0);
-		m_exprCombo = new QComboBox(this);
-		m_exprCombo->addItems({tr("None"), tr("Blush"), tr("Sweat drop"), tr("Tears"),
-				       tr("Anger mark"), tr("Gloom"), tr("Tired"), tr("Wink")});
-		presetGrid->addWidget(m_exprCombo, 1, 1);
-		presetGrid->addWidget(new QLabel(tr("Particles:"), this), 2, 0);
-		m_fxCombo = new QComboBox(this);
-		m_fxCombo->addItems({tr("None"), tr("Rain"), tr("Snow"), tr("Sakura petals"),
-				     tr("Autumn leaves"), tr("Embers"), tr("Fireflies"), tr("Bubbles"),
-				     tr("Confetti"), tr("Hearts"), tr("Sparkles")});
-		presetGrid->addWidget(m_fxCombo, 2, 1);
-		root->addWidget(presetGroup);
-		connect(m_poseCombo, QOverload<int>::of(&QComboBox::currentIndexChanged),
-			this, &SkinAvatarDock::OnPoseChanged);
-		connect(m_exprCombo, QOverload<int>::of(&QComboBox::currentIndexChanged),
-			this, &SkinAvatarDock::OnExpressionChanged);
-		connect(m_fxCombo,   QOverload<int>::of(&QComboBox::currentIndexChanged),
-			this, &SkinAvatarDock::OnFxChanged);
-
-		root->addStretch();
-		m_lines = NormaliseMap(DefaultFaceMap());
-		m_grid->SetMap(m_lines);
-		SetPart(1);
-		UpdateColorButtons();
-	}
-
-	void SetPart(int part)
-	{
-		m_part = part;
-		for (int i = 0; i < 8; ++i) {
-			const QColor &col = kFaceColours[i];
-			bool on = (part == i + 1);
-			QString fg = col.lightness() > 128 ? QStringLiteral("#000") : QStringLiteral("#fff");
-			m_partBtn[i]->setChecked(on);
-			m_partBtn[i]->setStyleSheet(on
-				? QStringLiteral("QPushButton { background:%1; color:%2; border:3px solid #ffffff; padding:4px; font-weight:bold; }")
-					.arg(col.name(), fg)
-				: QStringLiteral("QPushButton { background:%1; color:#ffffff; border:1px solid %2; padding:4px; }")
-					.arg(col.darker(210).name(), col.name()));
-		}
-		m_eraserBtn->setChecked(part == 0);
-		m_help->setText(part >= 1 && part <= 8 ? tr(kPartHelp[part - 1]) : tr("Eraser: clears the pixels you drag over."));
-	}
-
-	void PaintCell(int r, int c, bool erase)
-	{
-		if (m_currentSource.isEmpty()) return;
-		int f = erase ? 0 : m_part;
-		auto set = [this](int rr, int cc, int ff) {
-			m_lines[rr][cc] = ff == 0 ? QChar(QLatin1Char('.')) : QChar(QChar::fromLatin1('0' + ff));
-		};
-		set(r, c, f);
-		if (m_mirror->isChecked() && c != 7 - c) set(r, 7 - c, f ? kMirrorPart[f] : 0);
-		WriteMap();
-	}
-
-	void WriteMap()
-	{
-		m_grid->SetMap(m_lines);
-		ApplyString("face_map", m_lines.join(QLatin1Char('\n')));
-		if (!m_useMap->isChecked()) {
-			m_loading = true;
-			m_useMap->setChecked(true);
-			m_loading = false;
-			ApplyInt("face_mode", 1);
-		}
-	}
-
-	void LoadFromSource()
-	{
-		m_eyeColor   = QColor(0x18, 0x18, 0x18);
-		m_blinkColor = QColor(0x18, 0x18, 0x18);
-		m_mouthColor = QColor(0x10, 0x10, 0x28);
-		QString map = DefaultFaceMap();
-		QString skinPath;
-		bool useMap = false, guides = false;
-		if (!m_currentSource.isEmpty()) {
-			obs_source_t *src = obs_get_source_by_name(m_currentSource.toUtf8().constData());
-			if (src) {
-				obs_data_t *s = obs_source_get_settings(src);
-				if (s) {
-					uint32_t ec = (uint32_t)obs_data_get_int(s, "eye_color");
-					uint32_t bc = (uint32_t)obs_data_get_int(s, "blink_color");
-					uint32_t mc = (uint32_t)obs_data_get_int(s, "mouth_color");
-					m_eyeColor   = QColor(ec & 0xFF, (ec >> 8) & 0xFF, (ec >> 16) & 0xFF);
-					m_blinkColor = QColor(bc & 0xFF, (bc >> 8) & 0xFF, (bc >> 16) & 0xFF);
-					m_mouthColor = QColor(mc & 0xFF, (mc >> 8) & 0xFF, (mc >> 16) & 0xFF);
-					const char *fm = obs_data_get_string(s, "face_map");
-					if (fm && *fm) map = QString::fromUtf8(fm);
-					const char *sp = obs_data_get_string(s, "skin_path");
-					if (sp) skinPath = QString::fromUtf8(sp);
-					useMap = obs_data_get_int(s, "face_mode") == 1;
-					guides = obs_data_get_bool(s, "guides");
-					m_loading = true;
-					m_poseCombo->setCurrentIndex((int)obs_data_get_int(s, "pose"));
-					m_exprCombo->setCurrentIndex((int)obs_data_get_int(s, "expression"));
-					m_fxCombo->setCurrentIndex((int)obs_data_get_int(s, "fx_type"));
-					m_loading = false;
-					obs_data_release(s);
-				}
-				obs_source_release(src);
-			}
-		}
-		m_loading = true;
-		m_useMap->setChecked(useMap);
-		m_guides->setChecked(guides);
-		m_loading = false;
-
-		m_lines = NormaliseMap(map);
-		m_grid->SetMap(m_lines);
-
-		QImage face;
-		QImage skin(skinPath);
-		if (!skin.isNull() && skin.width() >= 64) {
-			face = QImage(8, 8, QImage::Format_ARGB32);
-			float k = skin.width() / 64.f;
-			for (int r = 0; r < 8; ++r)
-				for (int c = 0; c < 8; ++c)
-					face.setPixelColor(c, r, skin.pixelColor((int)((8.5f + c) * k), (int)((8.5f + r) * k)));
-		}
-		m_grid->SetFace(face);
-		UpdateColorButtons();
-	}
-
-	void ApplyInt(const char *key, int value)
-	{
-		if (m_currentSource.isEmpty() || m_loading) return;
-		obs_source_t *src = obs_get_source_by_name(m_currentSource.toUtf8().constData());
-		if (!src) return;
-		obs_data_t *s = obs_source_get_settings(src);
-		if (s) { obs_data_set_int(s, key, (long long)value); obs_source_update(src, s); obs_data_release(s); }
-		obs_source_release(src);
-	}
-
-	void ApplyBool(const char *key, bool value)
-	{
-		if (m_currentSource.isEmpty() || m_loading) return;
-		obs_source_t *src = obs_get_source_by_name(m_currentSource.toUtf8().constData());
-		if (!src) return;
-		obs_data_t *s = obs_source_get_settings(src);
-		if (s) { obs_data_set_bool(s, key, value); obs_source_update(src, s); obs_data_release(s); }
-		obs_source_release(src);
-	}
-
-	void ApplyString(const char *key, const QString &value)
-	{
-		if (m_currentSource.isEmpty() || m_loading) return;
-		obs_source_t *src = obs_get_source_by_name(m_currentSource.toUtf8().constData());
-		if (!src) return;
-		obs_data_t *s = obs_source_get_settings(src);
-		if (s) {
-			obs_data_set_string(s, key, value.toUtf8().constData());
-			obs_source_update(src, s);
-			obs_data_release(s);
-		}
-		obs_source_release(src);
-	}
-
-	void UpdateColorButtons()
-	{
-		auto style = [](QPushButton *b, const QColor &col) {
-			QString fg = (col.lightness() > 128) ? QStringLiteral("#000") : QStringLiteral("#fff");
-			b->setStyleSheet(QStringLiteral(
-				"QPushButton { background:%1; color:%2; border:1px solid #555; }")
-				.arg(col.name(), fg));
-		};
-		style(m_eyeColorBtn, m_eyeColor);
-		style(m_blinkColorBtn, m_blinkColor);
-		style(m_mouthColorBtn, m_mouthColor);
-	}
-
-	void PickColour(QColor &target, const char *key)
-	{
-		QColor c = QColorDialog::getColor(target, this, tr("Choose color"));
-		if (!c.isValid()) return;
-		target = c;
-		ApplyInt(key, (int)PackColour(c));
-		UpdateColorButtons();
-	}
-};
-
-/* ===========================================================================
- *  Cursor tracking (runs on the Qt UI thread; the render thread only reads the result)
- * =========================================================================== */
-static QTimer *g_cursor_timer = nullptr;
-
-static void start_cursor_tracker()
-{
-	QCoreApplication *app = QCoreApplication::instance();
-	if (!app || g_cursor_timer) return;
-	g_cursor_timer = new QTimer(app);
-	g_cursor_timer->setInterval(16);
-	QObject::connect(g_cursor_timer, &QTimer::timeout, []() {
-		const QPoint pos = QCursor::pos();
-		QRect g;
-		const int mode = g_cursor_mode.load();
-		QScreen *primary = QGuiApplication::primaryScreen();
-		if (mode == 1) {
-			if (primary) g = primary->virtualGeometry();
-		} else if (mode == 2) {
-			if (primary) g = primary->geometry();
-		} else {
-			QScreen *scr = QGuiApplication::screenAt(pos);
-			if (!scr) scr = primary;
-			if (scr) g = scr->geometry();
-		}
-		if (g.width() <= 0 || g.height() <= 0) return;
-		const float cx = (float)g.x() + (float)g.width() * 0.5f;
-		const float cy = (float)g.y() + (float)g.height() * 0.5f;
-		const float nx = ((float)pos.x() - cx) / ((float)g.width() * 0.5f);
-		const float ny = ((float)pos.y() - cy) / ((float)g.height() * 0.5f);
-		g_cursor_x.store(std::clamp(nx, -1.f, 1.f));
-		g_cursor_y.store(std::clamp(ny, -1.f, 1.f));
-	});
-	g_cursor_timer->start();
-}
-
-/* ===========================================================================
- *  Module entry
- * =========================================================================== */
 bool obs_module_load(void)
 {
-	std::memset(&g_info, 0, sizeof(g_info));
-	g_info.id = kSourceId;
-	g_info.type = OBS_SOURCE_TYPE_INPUT;
-	g_info.output_flags = OBS_SOURCE_VIDEO | OBS_SOURCE_CUSTOM_DRAW;
-	g_info.get_name = sa_name;
-	g_info.create = sa_create;
-	g_info.destroy = sa_destroy;
-	g_info.update = sa_update;
-	g_info.get_defaults = sa_defaults;
-	g_info.get_properties = sa_props;
-	g_info.get_width = sa_width;
-	g_info.get_height = sa_height;
-	g_info.video_tick = sa_tick;
-	g_info.video_render = sa_render;
-	g_info.icon_type = OBS_ICON_TYPE_IMAGE;
-	obs_register_source(&g_info);
-
-	start_cursor_tracker();
-
-	auto *dock = new SkinAvatarDock();
-	if (!obs_frontend_add_dock_by_id("skin_avatar_dock", "Skin Avatar", dock)) {
-		obs_log(LOG_WARNING, "skin avatar: failed to register dock panel");
-		delete dock;
-	}
-
-	obs_log(LOG_INFO, "skin avatar plugin loaded (version %s)", PLUGIN_VERSION);
+	obs_register_source(&skin_avatar_info);
+	QTimer::singleShot(0, []{
+		static QTimer *timer = nullptr;
+		if (timer) return;
+		timer = new QTimer(QCoreApplication::instance());
+		QObject::connect(timer, &QTimer::timeout, []{ update_cursor_position(); });
+		timer->start(16);
+	});
 	return true;
 }
-
-void obs_module_unload(void)
-{
-	if (g_cursor_timer) {
-		g_cursor_timer->stop();
-		g_cursor_timer = nullptr;
-	}
-	obs_frontend_remove_dock("skin_avatar_dock");
-}
-
-#include "plugin-main.moc"
