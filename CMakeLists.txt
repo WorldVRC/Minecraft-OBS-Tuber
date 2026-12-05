@@ -62,3 +62,18 @@ set_target_properties(${CMAKE_PROJECT_NAME} PROPERTIES
   CXX_STANDARD_REQUIRED ON
   CXX_EXTENSIONS OFF
 )
+
+# Force C++20 for the skin-avatar plugin.
+if(TARGET skin-avatar)
+    set_target_properties(skin-avatar PROPERTIES
+        CXX_STANDARD 20
+        CXX_STANDARD_REQUIRED ON
+        CXX_EXTENSIONS OFF
+    )
+
+    if(MSVC)
+        target_compile_options(skin-avatar PRIVATE
+            "$<$<COMPILE_LANGUAGE:CXX>:/std:c++20>"
+        )
+    endif()
+endif()
