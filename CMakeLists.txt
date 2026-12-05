@@ -47,3 +47,14 @@ endif()
 target_sources(${CMAKE_PROJECT_NAME} PRIVATE src/plugin-main.cpp)
 
 set_target_properties_plugin(${CMAKE_PROJECT_NAME} PROPERTIES OUTPUT_NAME ${_name})
+
+# Force C++20 for MSVC
+if(MSVC)
+  target_compile_options(${CMAKE_PROJECT_NAME} PRIVATE /std:c++20)
+endif()
+
+set_target_properties(${CMAKE_PROJECT_NAME} PROPERTIES
+  CXX_STANDARD 20
+  CXX_STANDARD_REQUIRED ON
+  CXX_EXTENSIONS OFF
+)
