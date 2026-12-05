@@ -1113,129 +1113,95 @@ Pose pose_target(int idx, float t)
 	Pose p;
 	std::memset(&p, 0, sizeof(p));
 	switch (idx) {
-	case 1:
-		p.drop = 5.f;
-		p.legx = -1.35f;
-		p.legy = 0.314f;
-		p.knr = p.knl = 1.35f;
-		p.arx = p.alx = -0.628f;
-		p.elr = p.ell = -0.9f;
-		break;
+	case 1: p.drop = 10.f; p.legx = -1.4137f; p.legy = 0.314f; p.arx = p.alx = -0.628f; break;
 	case 2:
-		p.arx = -2.7f;
-		p.arz = -0.3f;
-		p.elr = -0.5f;
-		p.fzr = std::sin(t * 9.f) * 0.7f;
+		p.arx = -2.9f;
+		p.arz = -0.25f + std::sin(t * 8.f) * 0.35f;
+		p.elr = -0.25f;
 		p.hr = -0.08f;
 		break;
-	case 3: {
-		float h = std::fabs(std::sin(t * 6.f));
-		float ph = 0.35f * (1.f - h);
+	case 3:
 		p.arx = p.alx = -2.8f;
 		p.arz = -0.3f;
 		p.alz = 0.3f;
-		p.elr = p.ell = -0.2f - 0.5f * std::fabs(std::sin(t * 6.f + 1.2f));
-		p.lift = h * 2.f;
-		p.legx = -ph;
-		p.knr = p.knl = ph * 2.f;
-		p.drop = 12.f * (1.f - std::cos(ph));
+		p.elr = p.ell = -0.25f;
+		p.lift = std::fabs(std::sin(t * 6.f)) * 2.f;
 		break;
-	}
 	case 4:
-		p.arx = p.alx = -0.1f;
-		p.arz = -0.3f;
-		p.alz = 0.3f;
-		p.elr = p.ell = -1.2f;
+		p.arz = -0.5f;
+		p.alz = 0.5f;
+		p.arx = p.alx = -0.15f;
+		p.elr = p.ell = -0.6f;
 		p.hr = 0.1f;
 		p.lift = 0.4f;
 		break;
 	case 5:
-		p.arx = p.alx = 0.15f;
-		p.arz = -0.7f;
-		p.alz = 0.7f;
-		p.fzr = 1.3f;
-		p.fzl = -1.3f;
+		p.arz = -0.62f;
+		p.alz = 0.62f;
+		p.fzr = 0.9f;
+		p.fzl = -0.9f;
 		break;
 	case 6:
-		p.arx = -0.9f;
-		p.alx = -1.0f;
-		p.fzr = 1.4f;
-		p.fzl = -1.4f;
+		p.arx = p.alx = -0.95f;
+		p.arz = 0.75f;
+		p.alz = -0.75f;
 		p.elr = p.ell = -0.4f;
 		break;
 	case 7:
-		p.arx = -0.9f;
-		p.arz = 0.2f;
-		p.elr = -2.1f;
-		p.fzr = 0.5f;
-		p.alx = -0.2f;
-		p.ell = -0.5f;
+		p.arx = -1.2f;
+		p.arz = 0.3f;
+		p.elr = -1.6f;
+		p.fzr = 0.3f;
 		p.hp = 0.1f;
 		p.hr = -0.12f;
 		p.lean = 0.05f;
 		break;
-	case 8:
-		p.lean = 0.2f;
-		p.hp = 0.5f;
-		p.hr = 0.1f;
-		p.arx = p.alx = -0.2f;
-		p.elr = p.ell = -0.3f;
-		break;
-	case 9:
-		p.lean = 0.25f;
-		p.hp = -0.12f;
-		p.elr = p.ell = -0.35f;
-		break;
+	case 8: p.lean = 0.2f; p.hp = 0.5f; p.hr = 0.1f; p.arx = p.alx = -0.2f; break;
+	case 9: p.lean = 0.25f; p.hp = -0.12f; break;
 	case 10: {
 		float h = std::fabs(std::sin(t * 5.5f));
-		float ph = 0.5f * (1.f - h);
 		p.lift = h * 3.f;
-		p.legx = -ph;
-		p.knr = p.knl = ph * 2.f;
-		p.drop = 12.f * (1.f - std::cos(ph));
 		p.arx = p.alx = -0.5f * h;
 		p.arz = -0.15f * h;
 		p.alz = 0.15f * h;
-		p.elr = p.ell = -0.3f - 0.6f * h;
+		p.elr = p.ell = -0.3f * h;
 		break;
 	}
 	case 11:
 		p.lift = 2.5f + std::sin(t * 2.f) * 0.8f;
 		p.legx = 0.15f;
-		p.knr = p.knl = 0.5f;
+		p.knr = p.knl = 0.35f;
 		p.arx = p.alx = -0.1f;
 		p.arz = -0.2f;
 		p.alz = 0.2f;
-		p.elr = p.ell = -0.25f;
 		break;
 	case 12: {
 		float ph = t * 5.5f;
 		float s = std::sin(ph), c = std::cos(ph);
-		p.lsr = s * 0.65f;
-		p.lsl = -s * 0.65f;
-		p.knr = std::max(0.f, -c) * 1.1f;
-		p.knl = std::max(0.f, c) * 1.1f;
-		p.arx = -s * 0.6f;
-		p.alx = s * 0.6f;
-		p.elr = -0.2f - std::max(0.f, s) * 0.5f;
-		p.ell = -0.2f - std::max(0.f, -s) * 0.5f;
-		p.lift = std::fabs(c) * 0.7f;
-		p.lean = 0.04f;
+		p.lsr = s * 0.55f;
+		p.lsl = -s * 0.55f;
+		p.knr = std::max(0.f, -c) * 0.8f;
+		p.knl = std::max(0.f, c) * 0.8f;
+		p.arx = -s * 0.45f;
+		p.alx = s * 0.45f;
+		p.elr = -0.15f - std::max(0.f, s) * 0.3f;
+		p.ell = -0.15f - std::max(0.f, -s) * 0.3f;
+		p.lift = std::fabs(c) * 0.5f;
 		break;
 	}
 	case 13: {
 		float ph = t * 8.5f;
 		float s = std::sin(ph), c = std::cos(ph);
-		p.lsr = s * 1.1f;
-		p.lsl = -s * 1.1f;
-		p.knr = std::max(0.f, -c) * 1.9f;
-		p.knl = std::max(0.f, c) * 1.9f;
-		p.arx = -s * 1.0f;
-		p.alx = s * 1.0f;
-		p.elr = -1.2f - std::max(0.f, s) * 0.4f;
-		p.ell = -1.2f - std::max(0.f, -s) * 0.4f;
-		p.lift = 0.8f + std::fabs(c) * 1.4f;
-		p.lean = 0.18f;
+		p.lsr = s * 0.9f;
+		p.lsl = -s * 0.9f;
+		p.knr = std::max(0.f, -c) * 1.4f;
+		p.knl = std::max(0.f, c) * 1.4f;
+		p.arx = -s * 0.8f;
+		p.alx = s * 0.8f;
+		p.elr = -0.9f - std::max(0.f, s) * 0.3f;
+		p.ell = -0.9f - std::max(0.f, -s) * 0.3f;
+		p.lift = 0.6f + std::fabs(c) * 1.0f;
+		p.lean = 0.12f;
 		break;
 	}
 	default: break;
