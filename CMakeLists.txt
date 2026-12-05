@@ -19,11 +19,6 @@ target_compile_features(${CMAKE_PROJECT_NAME} PRIVATE cxx_std_20)
 find_package(libobs REQUIRED)
 target_link_libraries(${CMAKE_PROJECT_NAME} PRIVATE OBS::libobs)
 
-if(ENABLE_FRONTEND_API)
-    find_package(obs-frontend-api REQUIRED)
-    target_link_libraries(${CMAKE_PROJECT_NAME} PRIVATE OBS::obs-frontend-api)
-endif()
-
 if(ENABLE_QT)
     find_package(Qt6 6.10 COMPONENTS Widgets Core REQUIRED)
 
