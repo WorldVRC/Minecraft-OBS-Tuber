@@ -9,13 +9,18 @@
 #include <QColor>
 #include <QColorDialog>
 #include <QComboBox>
+#include <QCoreApplication>
+#include <QCursor>
 #include <QFont>
 #include <QGridLayout>
 #include <QGroupBox>
+#include <QGuiApplication>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QImage>
 #include <QPushButton>
+#include <QScreen>
+#include <QTimer>
 #include <QVBoxLayout>
 #include <QWidget>
 
@@ -25,6 +30,7 @@
 #include <cstring>
 #include <random>
 #include <string>
+#include <utility>
 #include <vector>
 
 OBS_DECLARE_MODULE()
@@ -32,8 +38,15 @@ OBS_DECLARE_MODULE()
 namespace {
 
 const float kPi = 3.14159265f;
+const float kTanHalfFov = 0.41421356f; // tan(22.5 degrees): the scene uses a 45 degree field of view
 std::mt19937 g_rng{std::random_device{}()};
 constexpr const char *kSourceId = "skin_avatar";
+
+// Cursor position, normalised to -1..1 across the chosen monitor.
+// Written by a Qt timer on the UI thread, read by the render thread.
+std::atomic<float> g_cursor_x{0.f};
+std::atomic<float> g_cursor_y{0.f};
+std::atomic<int> g_cursor_mode{0};
 
 float rnd(float a, float b)
 {
@@ -63,7 +76,7 @@ struct Pose {
 };
 
 struct Particle {
-	float x, y, z, vx, vy, vz, life, maxlife, seed, size;
+	float x, y, z, vx, vy, vz, life, maxlife, seed, size, rot, spin;
 	int ci;
 };
 
@@ -81,6 +94,48 @@ const char *kDefaultMap = "........\n"
 			  "........\n"
 			  "..5555..\n"
 			  "...66...";
+
+// Particle shader: samples the sprite, multiplies by a tint colour and alpha.
+// (OBS's built-in default effect cannot tint, which is why leaves and confetti looked grey.)
+const char *kTintEffect = R"(
+uniform float4x4 ViewProj;
+uniform texture2d image;
+uniform float4 tint = {1.0, 1.0, 1.0, 1.0};
+
+sampler_state def_sampler {
+	Filter   = Point;
+	AddressU = Clamp;
+	AddressV = Clamp;
+};
+
+struct VertInOut {
+	float4 pos : POSITION;
+	float2 uv  : TEXCOORD0;
+};
+
+VertInOut VSTint(VertInOut vert_in)
+{
+	VertInOut vert_out;
+	vert_out.pos = mul(float4(vert_in.pos.xyz, 1.0), ViewProj);
+	vert_out.uv  = vert_in.uv;
+	return vert_out;
+}
+
+float4 PSTint(VertInOut vert_in) : TARGET
+{
+	float4 c = image.Sample(def_sampler, vert_in.uv);
+	return float4(c.rgb * tint.rgb, c.a * tint.a);
+}
+
+technique Draw
+{
+	pass
+	{
+		vertex_shader = VSTint(vert_in);
+		pixel_shader  = PSTint(vert_in);
+	}
+}
+)";
 
 struct Avatar {
 	obs_source_t *self = nullptr;
@@ -104,6 +159,7 @@ struct Avatar {
 	bool img_loaded = false;
 	gs_texrender_t *render = nullptr;
 	gs_samplerstate_t *sampler = nullptr;
+	gs_effect_t *fx_effect = nullptr;
 	float tone[3] = {0.8f, 0.6f, 0.5f};
 	float facepx[8][8][3];
 	bool detected_slim = false;
@@ -123,6 +179,12 @@ struct Avatar {
 	int expression = 0;
 	bool sitting = false;
 
+	bool cursor_follow = false;
+	int cursor_mode = 0;
+	float cursor_strength = 1.f;
+	bool cursor_invert = false;
+	bool cursor_eyes = true;
+
 	int face_mode = 0;
 	uint8_t fmap[8][8];
 	int eye_type = 0;
@@ -139,6 +201,7 @@ struct Avatar {
 	float blink_ms = 140.f;
 	float double_chance = 15.f;
 	bool mouth_on = true;
+	int mouth_style = 0;
 	float mouth_w = 4.f;
 	int mouth_row = 6;
 	int mouth_open_mode = 1;
@@ -155,6 +218,7 @@ struct Avatar {
 	float fx_wind = 0.f;
 	std::vector<Particle> particles;
 	std::vector<gs_texture_t *> fx_textures[kFxCount];
+	bool fx_ready = false;
 	int fx_active = -1;
 	int fx_active_count = 0;
 
@@ -239,7 +303,8 @@ void load_skin(Avatar *a)
 
 	a->img_loaded = false;
 	a->skin_width = 0;
-	a->skin_height = 0;	a->overlay_alpha.clear();
+	a->skin_height = 0;
+	a->overlay_alpha.clear();
 	a->detected_slim = false;
 
 	if (a->skin_path.empty())
@@ -562,17 +627,21 @@ float view_half_width(const Avatar *a)
 	return view_half_height(a) * ((float)a->width / std::max(1.f, (float)a->height));
 }
 
-void fx_view_bounds(const Avatar *a, float &left, float &right, float &bottom, float &top)
+/* ---------- particles ---------- */
+// The particle plane is camera-facing and centred on the avatar. z is measured toward the camera.
+float fx_dist(const Avatar *a)
 {
-	float hw = view_half_width(a);
-	float hh = view_half_height(a);
-	left = -hw + 0.8f;
-	right = hw - 0.8f;
-	bottom = -hh + 0.8f;
-	top = hh - 0.8f;
+	return 46.f / std::max(0.1f, a->cam_zoom);
 }
 
-/* ---------- particles ---------- */
+// Half extents of the visible area on a plane that sits z units in front of the avatar centre.
+void fx_bounds(const Avatar *a, float z, float &hw, float &hh)
+{
+	float d = std::max(4.f, fx_dist(a) - z);
+	hh = d * kTanHalfFov;
+	hw = hh * ((float)a->width / std::max(1.f, (float)a->height));
+}
+
 void clear_fx_textures(Avatar *a)
 {
 	for (auto &frames : a->fx_textures) {
@@ -580,115 +649,180 @@ void clear_fx_textures(Avatar *a)
 			if (tex) gs_texture_destroy(tex);
 		frames.clear();
 	}
+	a->fx_ready = false;
+}
+
+typedef std::vector<std::pair<char, uint32_t>> Palette;
+
+gs_texture_t *make_sprite_texture(const std::vector<std::string> &rows, const Palette &pal)
+{
+	const uint32_t h = (uint32_t)rows.size();
+	const uint32_t w = (uint32_t)rows[0].size();
+	std::vector<uint8_t> px((size_t)w * h * 4, 0);
+	for (uint32_t y = 0; y < h; ++y) {
+		for (uint32_t x = 0; x < w; ++x) {
+			for (const auto &e : pal) {
+				if (e.first != rows[y][x]) continue;
+				uint8_t *o = &px[((size_t)y * w + x) * 4];
+				o[0] = (uint8_t)((e.second >> 16) & 0xFF);
+				o[1] = (uint8_t)((e.second >> 8) & 0xFF);
+				o[2] = (uint8_t)(e.second & 0xFF);
+				o[3] = (uint8_t)((e.second >> 24) & 0xFF);
+			}
+		}
+	}
+	const uint8_t *data = px.data();
+	return gs_texture_create(w, h, GS_RGBA, 1, &data, 0);
+}
+
+// Pixel-art stand-ins used when the Minecraft particle folder is not set (or a file is missing).
+gs_texture_t *make_fallback_sprite(int type)
+{
+	switch (type) {
+	case 3:
+		return make_sprite_texture({".pp.", "pPPp", "pPPp", ".pp."},
+					   {{'p', 0xFFF3A9C6}, {'P', 0xFFFFD6E6}});
+	case 4:
+		return make_sprite_texture({"...w...", "..www..", ".wwdww.", "wwwdwww", ".wwdww.", "..wdw..", "...d..."},
+					   {{'w', 0xFFDDDDDD}, {'d', 0xFFA0A0A0}});
+	case 5:
+		return make_sprite_texture({"...yo...", "..yooo..", "..oooo..", ".ooyyoo.", ".oyyyyo.", ".oyyyyo.",
+					    "..oyyo..", "...oo..."},
+					   {{'o', 0xFFFF7A00}, {'y', 0xFFFFD84A}});
+	case 6:
+		return make_sprite_texture({".....", "..a..", ".aWa.", "..a..", "....."},
+					   {{'a', 0x80D9FF4D}, {'W', 0xFFF4FFB0}});
+	case 7:
+		return make_sprite_texture({"..XXXX..", ".X....X.", "X..w...X", "X.w....X", "X......X", "X......X",
+					    ".X....X.", "..XXXX.."},
+					   {{'X', 0xFFBFE8FF}, {'w', 0xFFFFFFFF}});
+	case 8:
+		return make_sprite_texture({".w.", "www", ".w."}, {{'w', 0xFFFFFFFF}});
+	case 9:
+		return make_sprite_texture({".XX.XX.", "XwrXrrX", "XrrrrrX", ".XrrrX.", "..XrX..", "...X..."},
+					   {{'X', 0xFF5A0A14}, {'r', 0xFFE02438}, {'w', 0xFFFF9AA8}});
+	case 10:
+		return make_sprite_texture({"..w..", ".www.", "wwYww", ".www.", "..w.."},
+					   {{'w', 0xFFFFFBE0}, {'Y', 0xFFFFE066}});
+	default:
+		return nullptr;
+	}
 }
 
 void load_fx_textures(Avatar *a, const std::string &directory)
 {
-	if (directory == a->particle_dir && !a->fx_textures[1].empty()) return;
 	clear_fx_textures(a);
 	a->particle_dir = directory;
-	if (directory.empty()) return;
 
-	auto load = [&](int effect, const std::string &name) {
+	auto try_file = [&](int effect, const std::string &name) -> bool {
+		if (directory.empty()) return false;
 		std::string path = directory;
-		if (!path.empty() && path.back() != '/' && path.back() != '\\') path += '/';
+		if (path.back() != '/' && path.back() != '\\') path += '/';
 		path += name + ".png";
 		gs_texture_t *tex = gs_texture_create_from_file(path.c_str());
-		if (tex) a->fx_textures[effect].push_back(tex);
+		if (!tex) return false;
+		a->fx_textures[effect].push_back(tex);
+		return true;
+	};
+	auto try_seq = [&](int effect, const std::string &prefix, int count) {
+		for (int i = 0; i < count; ++i) try_file(effect, prefix + std::to_string(i));
 	};
 
-	load(1, "drip_fall");
-	load(2, "generic_0");
-	for (int i = 0; i < 12; ++i) load(3, "cherry_" + std::to_string(i));
-	for (int i = 0; i < 12; ++i) load(4, "leaf_" + std::to_string(i));
-	load(5, "flame");
-	load(5, "copper_fire_flame");
-	load(6, "firefly");
-	load(7, "bubble");
-	for (int i = 0; i < 8; ++i) load(8, "glitter_" + std::to_string(i));
-	load(9, "heart");
-	for (int i = 0; i < 8; ++i) load(10, "spark_" + std::to_string(i));
+	// Rain (1) and snow (2) are drawn procedurally, like Minecraft's weather streaks and flakes.
+	try_seq(3, "cherry_", 12);
+	try_seq(4, "leaf_", 12);
+	if (a->fx_textures[4].empty()) try_seq(4, "tinted_leaf_", 12);
+	if (a->fx_textures[4].empty()) try_seq(4, "pale_oak_", 12);
+	if (!try_file(5, "lava")) try_file(5, "flame");
+	try_file(6, "firefly");
+	try_file(7, "bubble");
+	try_seq(8, "spark_", 8);
+	try_file(9, "heart");
+	try_seq(10, "glitter_", 8);
+
+	for (int type = 3; type < kFxCount; ++type) {
+		if (!a->fx_textures[type].empty()) continue;
+		gs_texture_t *tex = make_fallback_sprite(type);
+		if (tex) a->fx_textures[type].push_back(tex);
+	}
+	a->fx_ready = true;
 }
 
 int fx_base_count(int type)
 {
-	static const int n[kFxCount] = {0, 200, 150, 70, 50, 70, 28, 36, 90, 14, 26};
+	static const int n[kFxCount] = {0, 220, 160, 55, 45, 60, 26, 34, 80, 12, 30};
 	return n[type];
 }
 
-void draw_particle_sprite(gs_effect_t *effect, gs_eparam_t *image_param, gs_samplerstate_t *sampler,
-			  gs_texture_t *texture, float cx, float cy, float cz, float width, float height,
-			  float rotation, float alpha)
+// How wide the sprite is in avatar units (1 unit = 1 skin pixel), before the Size slider.
+float fx_nominal_width(int type)
 {
-	if (!texture || width <= 0.f || height <= 0.f || alpha <= 0.f) return;
-	float c = std::cos(rotation), sn = std::sin(rotation);
-	auto point = [&](float x, float y) -> V3 {
-		return {cx + x * c - y * sn, cy + x * sn + y * c, cz};
-	};
-	V3 p0 = point(-width * 0.5f,  height * 0.5f);
-	V3 p1 = point( width * 0.5f,  height * 0.5f);
-	V3 p2 = point( width * 0.5f, -height * 0.5f);
-	V3 p3 = point(-width * 0.5f, -height * 0.5f);
-	gs_effect_set_texture(image_param, texture);
-	gs_effect_set_next_sampler(image_param, sampler);
-	while (gs_effect_loop(effect, "Draw")) {
-		gs_render_start(true);
-		gs_texcoord(0.f, 0.f, 0); gs_vertex3f(p0.x, p0.y, p0.z);
-		gs_texcoord(1.f, 0.f, 0); gs_vertex3f(p1.x, p1.y, p1.z);
-		gs_texcoord(1.f, 1.f, 0); gs_vertex3f(p2.x, p2.y, p2.z);
-		gs_texcoord(0.f, 0.f, 0); gs_vertex3f(p0.x, p0.y, p0.z);
-		gs_texcoord(1.f, 1.f, 0); gs_vertex3f(p2.x, p2.y, p2.z);
-		gs_texcoord(0.f, 1.f, 0); gs_vertex3f(p3.x, p3.y, p3.z);
-		gs_vertbuffer_t *vb = gs_render_save();
-		if (vb) {
-			gs_load_vertexbuffer(vb);
-			gs_draw(GS_TRIS, 0, 0);
-			gs_vertexbuffer_destroy(vb);
-		}
-	}
+	static const float w[kFxCount] = {0.f, 0.5f, 1.f, 4.2f, 4.8f, 3.2f, 2.6f, 2.4f, 3.f, 7.5f, 3.8f};
+	return w[type];
+}
+
+vec4 fx_tint(int type, int ci)
+{
+	static const float leaves[4][3] = {{0.92f, 0.5f, 0.12f}, {0.8f, 0.22f, 0.1f}, {0.95f, 0.75f, 0.2f}, {0.55f, 0.33f, 0.14f}};
+	static const float confetti[6][3] = {{1.f, 0.3f, 0.35f}, {1.f, 0.85f, 0.2f}, {0.3f, 0.65f, 1.f},
+					     {0.4f, 0.9f, 0.5f}, {0.85f, 0.45f, 1.f}, {1.f, 0.6f, 0.2f}};
+	static const float sparkle[2][3] = {{1.f, 1.f, 0.92f}, {1.f, 0.92f, 0.55f}};
+	vec4 v;
+	vec4_set(&v, 1.f, 1.f, 1.f, 1.f);
+	if (type == 4) vec4_set(&v, leaves[ci % 4][0], leaves[ci % 4][1], leaves[ci % 4][2], 1.f);
+	else if (type == 8) vec4_set(&v, confetti[ci % 6][0], confetti[ci % 6][1], confetti[ci % 6][2], 1.f);
+	else if (type == 10) vec4_set(&v, sparkle[ci % 2][0], sparkle[ci % 2][1], sparkle[ci % 2][2], 1.f);
+	return v;
 }
 
 void fx_spawn(Avatar *a, Particle &p, bool initial)
 {
-	int ty = a->fx_type;
-	float left, right, bottom, top;
-	fx_view_bounds(a, left, right, bottom, top);
+	const int ty = a->fx_type;
+	const float zmax = std::min(10.f, fx_dist(a) * 0.5f);
 	p.seed = rnd(0.f, 100.f);
-	p.ci = (int)rnd(0.f, 3.99f);
+	p.ci = (int)rnd(0.f, 5.99f);
 	p.life = p.maxlife = 1e9f;
 	p.vx = p.vy = p.vz = 0.f;
-	p.size = rnd(0.75f, 1.25f);
-	p.x = rnd(left, right);
-	p.z = 8.f;
+	p.size = rnd(0.8f, 1.25f);
+	p.rot = 0.f;
+	p.spin = 0.f;
+	p.z = (ty == 9 || ty == 10) ? rnd(-1.f, zmax * 0.8f) : rnd(-14.f, zmax);
+	float hw, hh;
+	fx_bounds(a, p.z, hw, hh);
+	p.x = rnd(-hw, hw);
+	auto top = [&]() { return initial ? rnd(-hh, hh) : hh + 6.f; };
 	switch (ty) {
-	case 1: p.y = initial ? rnd(bottom, top) : top + 2.f; p.vy = -rnd(55.f, 80.f); break;
-	case 2: p.y = initial ? rnd(bottom, top) : top + 2.f; p.vy = -rnd(6.f, 11.f); break;
-	case 3:
-	case 4: p.y = initial ? rnd(bottom, top) : top + 2.f; p.vy = -rnd(4.f, 8.f); break;
+	case 1: p.y = top(); p.vy = -rnd(110.f, 150.f); break;
+	case 2: p.y = top(); p.vy = -rnd(10.f, 18.f); break;
+	case 3: p.y = top(); p.vy = -rnd(5.f, 9.f); p.spin = rnd(-1.5f, 1.5f); break;
+	case 4: p.y = top(); p.vy = -rnd(7.f, 12.f); p.spin = rnd(-2.5f, 2.5f); break;
 	case 5:
-		p.y = initial ? rnd(bottom, top) : bottom - 2.f;
-		p.vy = rnd(6.f, 14.f);
-		p.life = p.maxlife = rnd(2.5f, 5.f);
+		p.x = rnd(-hw * 0.7f, hw * 0.7f);
+		p.y = initial ? rnd(-hh, hh) : rnd(-hh, -hh * 0.4f);
+		p.vy = rnd(8.f, 16.f);
+		p.life = p.maxlife = rnd(1.6f, 3.4f);
 		if (initial) p.life *= rnd(0.1f, 1.f);
 		break;
-	case 6: p.y = rnd(bottom, top); break;
+	case 6: p.y = rnd(-hh * 0.8f, hh * 0.8f); break;
 	case 7:
-		p.y = initial ? rnd(bottom, top) : bottom - 2.f;
-		p.vy = rnd(3.f, 7.f);
-		p.life = p.maxlife = rnd(5.f, 9.f);
+		p.y = initial ? rnd(-hh, hh) : -hh - 2.f;
+		p.vy = rnd(4.f, 8.f);
+		p.life = p.maxlife = rnd(4.f, 8.f);
 		if (initial) p.life *= rnd(0.1f, 1.f);
 		break;
-	case 8: p.y = initial ? rnd(bottom, top) : top + 2.f; p.vy = -rnd(10.f, 18.f); break;
+	case 8: p.y = top(); p.vy = -rnd(14.f, 24.f); p.spin = rnd(-6.f, 6.f); break;
 	case 9:
-		p.y = rnd(bottom, top);
-		p.vy = rnd(4.f, 8.f);
-		p.life = p.maxlife = rnd(2.5f, 4.f);
+		p.x = rnd(-12.f, 12.f);
+		p.y = rnd(2.f, 18.f);
+		p.vy = rnd(5.f, 9.f);
+		p.life = p.maxlife = rnd(2.4f, 3.6f);
 		if (initial) p.life *= rnd(0.05f, 1.f);
 		break;
 	case 10:
-		p.y = rnd(bottom, top);
+		p.x = rnd(-16.f, 16.f);
+		p.y = rnd(-14.f, 22.f);
 		p.vy = rnd(0.5f, 2.f);
-		p.life = p.maxlife = rnd(1.2f, 2.6f);
+		p.life = p.maxlife = rnd(1.0f, 2.2f);
 		if (initial) p.life *= rnd(0.05f, 1.f);
 		break;
 	default: break;
@@ -704,101 +838,226 @@ void fx_update(Avatar *a, float dt)
 		a->particles.assign((size_t)want, Particle{});
 		for (Particle &p : a->particles) fx_spawn(a, p, true);
 	}
-	float d = dt * a->fx_speed;
-	float w = a->fx_wind;
-	float t = a->t;
-	float left, right, bottom, top;
-	fx_view_bounds(a, left, right, bottom, top);
+	const float d = dt * a->fx_speed;
+	const float w = a->fx_wind;
+	const float t = a->t;
 	for (Particle &p : a->particles) {
+		float hw, hh;
+		fx_bounds(a, p.z, hw, hh);
+		p.rot += p.spin * d;
 		switch (a->fx_type) {
-		case 1: p.y += p.vy * d; p.x += w * 20.f * d; if (p.y < bottom - 2.f) fx_spawn(a, p, false); break;
+		case 1:
+			p.vx = w * 32.f;
+			p.y += p.vy * d;
+			p.x += p.vx * d;
+			if (p.y < -hh - 8.f) fx_spawn(a, p, false);
+			break;
 		case 2:
 			p.y += p.vy * d;
-			p.x += (std::sin(t * 1.3f + p.seed) * 2.2f + w * 9.f) * d;
-			p.z += std::cos(t * 0.9f + p.seed) * 1.2f * d;
-			if (p.y < bottom - 2.f) fx_spawn(a, p, false);
+			p.x += (std::sin(t * 1.1f + p.seed) * 3.f + w * 12.f) * d;
+			p.z += std::cos(t * 0.7f + p.seed) * 0.8f * d;
+			if (p.y < -hh - 2.f) fx_spawn(a, p, false);
 			break;
 		case 3:
 		case 4:
 			p.y += p.vy * d;
-			p.x += (std::sin(t * 2.f + p.seed) * 4.f + w * 11.f) * d;
-			p.z += std::cos(t * 1.6f + p.seed) * 2.f * d;
-			if (p.y < bottom - 2.f) fx_spawn(a, p, false);
+			p.x += (std::sin(t * 1.7f + p.seed) * 5.f + w * 12.f) * d;
+			if (p.y < -hh - 3.f) fx_spawn(a, p, false);
 			break;
 		case 5:
-			p.life -= d; p.y += p.vy * d;
-			p.x += (std::sin(t * 3.f + p.seed) * 2.5f + w * 6.f) * d;
+			p.life -= d;
+			p.y += p.vy * d;
+			p.vy *= 1.f - 0.15f * d;
+			p.x += (std::sin(t * 3.f + p.seed) * 3.f + w * 8.f) * d;
 			if (p.life <= 0.f) fx_spawn(a, p, false);
 			break;
 		case 6:
 			p.x += (nz(t * 0.7f, p.seed) * 5.f + w * 3.f) * d;
-			p.y += nz(t * 0.6f, p.seed + 9.f) * 3.f * d;
-			p.z += nz(t * 0.5f, p.seed + 19.f) * 3.f * d;
-			p.x = std::clamp(p.x, left, right);
-			p.y = std::clamp(p.y, bottom, top);
-			p.z = std::clamp(p.z, 6.f, 9.f);
+			p.y += nz(t * 0.6f, p.seed + 9.f) * 4.f * d;
+			p.y = std::clamp(p.y, -hh * 0.9f, hh * 0.9f);
 			break;
 		case 7:
-			p.life -= d; p.y += p.vy * d;
-			p.x += (std::sin(t * 1.7f + p.seed) * 1.6f + w * 5.f) * d;
+			p.life -= d;
+			p.y += p.vy * d;
+			p.x += (std::sin(t * 1.9f + p.seed) * 2.f + w * 5.f) * d;
 			if (p.life <= 0.f) fx_spawn(a, p, false);
 			break;
 		case 8:
 			p.y += p.vy * d;
-			p.x += (std::sin(t * 2.2f + p.seed) * 3.f + w * 10.f) * d;
-			p.z += std::cos(t * 1.8f + p.seed) * 2.f * d;
-			if (p.y < bottom - 2.f) fx_spawn(a, p, false);
+			p.x += (std::sin(t * 2.2f + p.seed) * 4.f + w * 12.f) * d;
+			if (p.y < -hh - 3.f) fx_spawn(a, p, false);
 			break;
 		case 9:
-			p.life -= d; p.y += p.vy * d;
-			p.x += (std::sin(t * 2.f + p.seed) * 1.5f + w * 4.f) * d;
+			p.life -= d;
+			p.y += p.vy * d;
+			p.x += (std::sin(t * 2.f + p.seed) * 1.6f + w * 4.f) * d;
 			if (p.life <= 0.f) fx_spawn(a, p, false);
 			break;
 		case 10:
-			p.life -= d; p.y += p.vy * d;
+			p.life -= d;
+			p.y += p.vy * d;
 			if (p.life <= 0.f) fx_spawn(a, p, false);
 			break;
 		default: break;
 		}
-		if (p.x > right) p.x = left;
-		if (p.x < left) p.x = right;
+		if (p.x > hw + 2.f) p.x = -hw - 2.f;
+		if (p.x < -hw - 2.f) p.x = hw + 2.f;
 	}
 }
 
-
-float fx_scale(const Avatar *a, const Particle &p)
+// Size multiplier and opacity over a particle's life.
+void fx_look(const Avatar *a, const Particle &p, float &scale, float &alpha)
 {
-	float f = p.maxlife > 1e8f ? 1.f : std::clamp(p.life / p.maxlife, 0.f, 1.f);
+	const float f = p.maxlife > 1e8f ? 1.f : std::clamp(p.life / p.maxlife, 0.f, 1.f);
+	const float age = 1.f - f;
+	scale = 1.f;
+	alpha = 1.f;
 	switch (a->fx_type) {
-	case 5: return f;
-	case 6: return 0.55f + 0.45f * std::sin(a->t * 2.6f + p.seed);
-	case 7: return std::min(1.f, f * 10.f);
-	case 9: return std::min(1.f, std::min((1.f - f) * 6.f, f * 4.f));
-	case 10: return std::sin(kPi * (1.f - f)) * (0.65f + 0.35f * std::sin(a->t * 11.f + p.seed));
-	default: return 1.f;
+	case 5:
+		scale = 0.35f + 0.65f * f;
+		alpha = std::min(1.f, f * 3.f);
+		break;
+	case 6:
+		alpha = 0.15f + 0.85f * (0.5f + 0.5f * std::sin(a->t * 2.2f + p.seed));
+		scale = 0.85f + 0.15f * std::sin(a->t * 3.1f + p.seed);
+		break;
+	case 7:
+		alpha = std::min(1.f, f * 6.f) * std::min(1.f, age * 8.f + 0.25f);
+		break;
+	case 9:
+		alpha = std::min(std::min(1.f, age * 6.f), std::min(1.f, f * 3.f));
+		scale = 0.6f + 0.4f * std::min(1.f, age * 5.f);
+		break;
+	case 10: {
+		float env = std::sin(kPi * age);
+		scale = 0.5f + 0.5f * env * (0.65f + 0.35f * std::sin(a->t * 12.f + p.seed));
+		alpha = std::min(1.f, env * 2.f);
+		break;
+	}
+	default: break;
 	}
 }
 
-void fx_draw(Avatar *a, gs_effect_t *effect, gs_eparam_t *image_param)
+void solid_quad(gs_eparam_t *cp, const vec4 &col, float cx, float cy, float cz, float w, float h, float rot)
+{
+	const float c = std::cos(rot), s = std::sin(rot);
+	auto pt = [&](float x, float y) -> V3 { return {cx + x * c - y * s, cy + x * s + y * c, cz}; };
+	V3 p0 = pt(-w * 0.5f, h * 0.5f), p1 = pt(w * 0.5f, h * 0.5f);
+	V3 p2 = pt(w * 0.5f, -h * 0.5f), p3 = pt(-w * 0.5f, -h * 0.5f);
+	gs_effect_set_vec4(cp, &col);
+	gs_effect_update_params(gs_get_effect());
+	gs_render_start(true);
+	gs_vertex3f(p0.x, p0.y, p0.z);
+	gs_vertex3f(p1.x, p1.y, p1.z);
+	gs_vertex3f(p2.x, p2.y, p2.z);
+	gs_vertex3f(p0.x, p0.y, p0.z);
+	gs_vertex3f(p2.x, p2.y, p2.z);
+	gs_vertex3f(p3.x, p3.y, p3.z);
+	gs_vertbuffer_t *vb = gs_render_save();
+	if (vb) {
+		gs_load_vertexbuffer(vb);
+		gs_draw(GS_TRIS, 0, 0);
+		gs_vertexbuffer_destroy(vb);
+	}
+}
+
+void textured_quad(float cx, float cy, float cz, float w, float h, float rot)
+{
+	const float c = std::cos(rot), s = std::sin(rot);
+	auto pt = [&](float x, float y) -> V3 { return {cx + x * c - y * s, cy + x * s + y * c, cz}; };
+	V3 p0 = pt(-w * 0.5f, h * 0.5f), p1 = pt(w * 0.5f, h * 0.5f);
+	V3 p2 = pt(w * 0.5f, -h * 0.5f), p3 = pt(-w * 0.5f, -h * 0.5f);
+	gs_render_start(true);
+	gs_texcoord(0.f, 0.f, 0); gs_vertex3f(p0.x, p0.y, p0.z);
+	gs_texcoord(1.f, 0.f, 0); gs_vertex3f(p1.x, p1.y, p1.z);
+	gs_texcoord(1.f, 1.f, 0); gs_vertex3f(p2.x, p2.y, p2.z);
+	gs_texcoord(0.f, 0.f, 0); gs_vertex3f(p0.x, p0.y, p0.z);
+	gs_texcoord(1.f, 1.f, 0); gs_vertex3f(p2.x, p2.y, p2.z);
+	gs_texcoord(0.f, 1.f, 0); gs_vertex3f(p3.x, p3.y, p3.z);
+	gs_vertbuffer_t *vb = gs_render_save();
+	if (vb) {
+		gs_load_vertexbuffer(vb);
+		gs_draw(GS_TRIS, 0, 0);
+		gs_vertexbuffer_destroy(vb);
+	}
+}
+
+void fx_draw(Avatar *a, gs_effect_t *def_eff)
 {
 	if (a->fx_type <= 0 || a->fx_type >= kFxCount || a->particles.empty()) return;
-	const auto &frames = a->fx_textures[a->fx_type];
+	const int ty = a->fx_type;
+	const float dist = fx_dist(a);
+	const float S = a->fx_size;
+
+	// Far-to-near, so transparent edges never hide particles behind them.
+	std::vector<const Particle *> order;
+	order.reserve(a->particles.size());
+	for (const Particle &p : a->particles) order.push_back(&p);
+	std::sort(order.begin(), order.end(), [](const Particle *l, const Particle *r) { return l->z < r->z; });
+
+	if (ty == 1 || ty == 2) {
+		gs_effect_t *solid = obs_get_base_effect(OBS_EFFECT_SOLID);
+		gs_eparam_t *cp = gs_effect_get_param_by_name(solid, "color");
+		while (gs_effect_loop(solid, "Solid")) {
+			for (const Particle *p : order) {
+				const float comp = std::max(0.2f, (dist - p->z) / dist);
+				vec4 col;
+				if (ty == 1) {
+					const float len = 6.f * p->size * S * comp;
+					const float wid = 0.5f * S * comp;
+					const float rot = std::atan2(p->vx, -p->vy);
+					vec4_set(&col, 0.72f, 0.82f, 1.f, 0.38f);
+					solid_quad(cp, col, p->x, p->y, p->z, wid, len, rot);
+					vec4_set(&col, 0.85f, 0.92f, 1.f, 0.7f);
+					const float off = len * 0.3f;
+					solid_quad(cp, col, p->x + std::sin(rot) * off, p->y - std::cos(rot) * off, p->z + 0.01f,
+						   wid, len * 0.4f, rot);
+				} else {
+					const float sz = 1.f * p->size * S * comp;
+					vec4_set(&col, 1.f, 1.f, 1.f, 0.92f);
+					solid_quad(cp, col, p->x, p->y, p->z, sz, sz, 0.f);
+				}
+			}
+		}
+		return;
+	}
+
+	const std::vector<gs_texture_t *> &frames = a->fx_textures[ty];
 	if (frames.empty()) return;
-	float S = a->fx_size;
-	for (const Particle &p : a->particles) {
-		float fade = fx_scale(a, p);
-		if (fade <= 0.02f) continue;
-		int frame = (int)std::fabs(p.seed * 13.f + (a->fx_type == 3 || a->fx_type == 4 || a->fx_type == 8 || a->fx_type == 10 ? a->t * 8.f : 0.f));
-		gs_texture_t *tex = frames[(size_t)frame % frames.size()];
-		if (!tex) continue;
-		float tw = (float)gs_texture_get_width(tex);
-		float th = (float)gs_texture_get_height(tex);
-		if (tw < 1.f || th < 1.f) continue;
-		float base_h = (a->fx_type == 1) ? 1.8f : 1.15f;
-		float h = base_h * p.size * S * fade;
-		float w = h * (tw / th);
-		float rot = (a->fx_type == 1) ? -0.12f + a->fx_wind * 0.08f : p.seed + a->t * (a->fx_type == 3 || a->fx_type == 4 ? 0.8f : 0.18f);
-		draw_particle_sprite(effect, image_param, a->sampler, tex, p.x, p.y, p.z, w, h, rot, fade);
+	gs_effect_t *eff = a->fx_effect ? a->fx_effect : def_eff;
+	gs_eparam_t *img = gs_effect_get_param_by_name(eff, "image");
+	gs_eparam_t *tintp = a->fx_effect ? gs_effect_get_param_by_name(eff, "tint") : nullptr;
+	const bool animated = ty == 3 || ty == 4 || ty == 10;
+
+	while (gs_effect_loop(eff, "Draw")) {
+		for (const Particle *pp : order) {
+			const Particle &p = *pp;
+			float scale, alpha;
+			fx_look(a, p, scale, alpha);
+			if (scale <= 0.03f || alpha <= 0.02f) continue;
+
+			size_t fi = animated ? (size_t)std::fabs(p.seed * 7.f + a->t * 9.f) : (size_t)std::fabs(p.seed * 13.f);
+			gs_texture_t *tex = frames[fi % frames.size()];
+			if (!tex) continue;
+			const float tw = (float)gs_texture_get_width(tex);
+			const float th = (float)gs_texture_get_height(tex);
+			if (tw < 1.f || th < 1.f) continue;
+
+			const float comp = std::max(0.2f, (dist - p.z) / dist);
+			const float width = fx_nominal_width(ty) * p.size * S * scale * comp;
+			const float height = width * (th / tw);
+
+			gs_effect_set_texture(img, tex);
+			if (tintp) {
+				vec4 tc = fx_tint(ty, p.ci);
+				tc.w = alpha;
+				gs_effect_set_vec4(tintp, &tc);
+			} else {
+				gs_effect_set_next_sampler(img, a->sampler);
+			}
+			gs_effect_update_params(eff);
+			textured_quad(p.x, p.y, p.z, width, height, p.rot);
+		}
 	}
 }
 
@@ -838,7 +1097,11 @@ void sa_update(void *data, obs_data_t *s)
 {
 	Avatar *a = static_cast<Avatar *>(data);
 	std::string particle_dir = obs_data_get_string(s, "particle_dir");
-	if (particle_dir != a->particle_dir) { obs_enter_graphics(); load_fx_textures(a, particle_dir); obs_leave_graphics(); }
+	if (particle_dir != a->particle_dir || !a->fx_ready) {
+		obs_enter_graphics();
+		load_fx_textures(a, particle_dir);
+		obs_leave_graphics();
+	}
 	std::string path = obs_data_get_string(s, "skin_path");
 	if (path != a->skin_path || !a->img_loaded) { a->skin_path = path; load_skin(a); }
 
@@ -862,6 +1125,14 @@ void sa_update(void *data, obs_data_t *s)
 	a->pose = (int)obs_data_get_int(s, "pose");
 	a->expression = (int)obs_data_get_int(s, "expression");
 	a->sitting = obs_data_get_bool(s, "sitting");
+
+	a->cursor_follow = obs_data_get_bool(s, "cursor_follow");
+	a->cursor_mode = (int)obs_data_get_int(s, "cursor_mode");
+	a->cursor_strength = (float)obs_data_get_double(s, "cursor_strength");
+	a->cursor_invert = obs_data_get_bool(s, "cursor_invert");
+	a->cursor_eyes = obs_data_get_bool(s, "cursor_eyes");
+	if (a->cursor_follow) g_cursor_mode.store(a->cursor_mode);
+
 	a->face_mode = (int)obs_data_get_int(s, "face_mode");
 	parse_face_map(a, obs_data_get_string(s, "face_map"));
 	a->eye_type = (int)obs_data_get_int(s, "eye_type");
@@ -878,6 +1149,7 @@ void sa_update(void *data, obs_data_t *s)
 	a->blink_ms = (float)obs_data_get_double(s, "blink_ms");
 	a->double_chance = (float)obs_data_get_double(s, "double_chance");
 	a->mouth_on = obs_data_get_bool(s, "mouth_on");
+	a->mouth_style = (int)obs_data_get_int(s, "mouth_style");
 	a->mouth_w = (float)obs_data_get_double(s, "mouth_w");
 	a->mouth_row = (int)obs_data_get_int(s, "mouth_row");
 	a->mouth_open_mode = (int)obs_data_get_int(s, "mouth_open_mode");
@@ -922,6 +1194,11 @@ void sa_defaults(obs_data_t *s)
 	obs_data_set_default_int(s, "pose", 0);
 	obs_data_set_default_int(s, "expression", 0);
 	obs_data_set_default_bool(s, "sitting", false);
+	obs_data_set_default_bool(s, "cursor_follow", false);
+	obs_data_set_default_int(s, "cursor_mode", 0);
+	obs_data_set_default_double(s, "cursor_strength", 1.0);
+	obs_data_set_default_bool(s, "cursor_invert", false);
+	obs_data_set_default_bool(s, "cursor_eyes", true);
 	obs_data_set_default_int(s, "face_mode", 0);
 	obs_data_set_default_string(s, "face_map", kDefaultMap);
 	obs_data_set_default_int(s, "eye_type", 0);
@@ -938,6 +1215,7 @@ void sa_defaults(obs_data_t *s)
 	obs_data_set_default_double(s, "blink_ms", 140.0);
 	obs_data_set_default_double(s, "double_chance", 15.0);
 	obs_data_set_default_bool(s, "mouth_on", true);
+	obs_data_set_default_int(s, "mouth_style", 0);
 	obs_data_set_default_double(s, "mouth_w", 4.0);
 	obs_data_set_default_int(s, "mouth_row", 6);
 	obs_data_set_default_int(s, "mouth_open_mode", 1);
@@ -994,6 +1272,19 @@ obs_properties_t *sa_props(void *)
 	obs_property_list_add_int(arms, "Auto-detect", 0);
 	obs_property_list_add_int(arms, "Wide (Steve)", 1);
 	obs_property_list_add_int(arms, "Slim (Alex)", 2);
+
+	obs_properties_t *cur = obs_properties_create();
+	obs_properties_add_bool(cur, "cursor_follow", "Head follows the mouse cursor");
+	obs_property_t *cm = obs_properties_add_list(cur, "cursor_mode", "Screen to follow", OBS_COMBO_TYPE_LIST,
+						     OBS_COMBO_FORMAT_INT);
+	obs_property_list_add_int(cm, "The monitor the cursor is on", 0);
+	obs_property_list_add_int(cm, "All monitors as one big screen", 1);
+	obs_property_list_add_int(cm, "Primary monitor only", 2);
+	obs_properties_add_float_slider(cur, "cursor_strength", "How far the head turns", 0.1, 2.0, 0.05);
+	obs_properties_add_bool(cur, "cursor_eyes", "Pupils look at the cursor too (face map)");
+	obs_properties_add_bool(cur, "cursor_invert", "Mirror left and right");
+	obs_properties_add_group(p, "cursor_group", "Cursor follow", OBS_GROUP_NORMAL, cur);
+
 	obs_properties_t *layers = obs_properties_create();
 	obs_properties_add_bool(layers, "show_outer_layer", "Show outer skin layer");
 	obs_properties_add_bool(layers, "skin_layers", "Enable 3D skin layers");
@@ -1013,24 +1304,25 @@ obs_properties_t *sa_props(void *)
 	const char *enames[kExprCount] = {"None", "Blush", "Sweat drop", "Tears", "Anger mark", "Gloom", "Tired", "Wink"};
 	for (int i = 0; i < kExprCount; i++) obs_property_list_add_int(ex, enames[i], i);
 	obs_properties_add_group(p, "pose_group", "Pose and expression", OBS_GROUP_NORMAL, pg);
+
 	obs_properties_t *eyes = obs_properties_create();
 	obs_property_t *fm = obs_properties_add_list(eyes, "face_mode", "Face mode", OBS_COMBO_TYPE_LIST,
 						     OBS_COMBO_FORMAT_INT);
-	obs_property_list_add_int(fm, "Simple (eye type and sliders)", 0);
-	obs_property_list_add_int(fm, "Face map (8x8 grid below)", 1);
+	obs_property_list_add_int(fm, "Simple (eye type and sliders only)", 0);
+	obs_property_list_add_int(fm, "Face map (simple eyes and mouth fill in anything the map leaves out)", 1);
 	obs_property_t *mp = obs_properties_add_text(eyes, "face_map",
 						     "Face map: 1/2 eyes, 3/4 brows, 5 mouth, 6 wide mouth, 7/8 pupils (right/left), . empty",
 						     OBS_TEXT_MULTILINE);
 	obs_property_set_long_description(mp, "8 lines of 8 characters. Line 1 is the top row of the face. Use the guides checkbox to see it.");
-	obs_property_t *et = obs_properties_add_list(eyes, "eye_type", "Eye type (simple mode)", OBS_COMBO_TYPE_LIST,
+	obs_property_t *et = obs_properties_add_list(eyes, "eye_type", "Eye style (works with the face map too)", OBS_COMBO_TYPE_LIST,
 						     OBS_COMBO_FORMAT_INT);
 	const char *names[kEyeTypeCount] = {"Skin default", "Dots", "Wide", "Happy", "Sleepy", "X", "Line"};
 	for (int i = 0; i < kEyeTypeCount; i++) obs_property_list_add_int(et, names[i], i);
 	obs_properties_add_color(eyes, "eye_color", "Eye color");
-	obs_properties_add_int_slider(eyes, "eye_row", "Eye row (simple mode)", 2, 6, 1);
-	obs_properties_add_int_slider(eyes, "eye_inset", "Eye inset (simple mode)", 0, 3, 1);
-	obs_properties_add_int_slider(eyes, "eye_w", "Eye width (simple mode)", 1, 3, 1);
-	obs_properties_add_int_slider(eyes, "eye_h", "Eye height (simple mode)", 1, 3, 1);
+	obs_properties_add_int_slider(eyes, "eye_row", "Eye row (simple eyes)", 2, 6, 1);
+	obs_properties_add_int_slider(eyes, "eye_inset", "Eye inset (simple eyes)", 0, 3, 1);
+	obs_properties_add_int_slider(eyes, "eye_w", "Eye width (simple eyes)", 1, 3, 1);
+	obs_properties_add_int_slider(eyes, "eye_h", "Eye height (simple eyes)", 1, 3, 1);
 	obs_properties_add_group(p, "eyes_group", "Eyes", OBS_GROUP_NORMAL, eyes);
 	obs_properties_t *blink = obs_properties_create();
 	obs_properties_add_bool(blink, "blink_on", "Auto blink");
@@ -1042,15 +1334,20 @@ obs_properties_t *sa_props(void *)
 	obs_properties_add_group(p, "blink_group", "Blinking", OBS_GROUP_NORMAL, blink);
 	obs_properties_t *mouth = obs_properties_create();
 	obs_properties_add_bool(mouth, "mouth_on", "Open mouth when talking");
-	obs_properties_add_float_slider(mouth, "mouth_w", "Mouth width (simple mode)", 1.0, 6.0, 0.5);
-	obs_properties_add_int_slider(mouth, "mouth_row", "Mouth row (simple mode)", 4, 7, 1);
-	obs_property_t *om = obs_properties_add_list(mouth, "mouth_open_mode", "Open from (simple mode)",
+	obs_property_t *ms = obs_properties_add_list(mouth, "mouth_style", "Mouth style", OBS_COMBO_TYPE_LIST,
+						     OBS_COMBO_FORMAT_INT);
+	obs_property_list_add_int(ms, "Automatic (face map if it has a mouth, otherwise the bar)", 0);
+	obs_property_list_add_int(ms, "Bar (the simple mouth settings below)", 1);
+	obs_property_list_add_int(ms, "Face map mouth (falls back to the bar if the map has none)", 2);
+	obs_properties_add_float_slider(mouth, "mouth_w", "Bar mouth width", 1.0, 6.0, 0.5);
+	obs_properties_add_int_slider(mouth, "mouth_row", "Bar mouth row", 4, 7, 1);
+	obs_property_t *om = obs_properties_add_list(mouth, "mouth_open_mode", "Bar opens from",
 						     OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_INT);
 	obs_property_list_add_int(om, "Top", 0);
 	obs_property_list_add_int(om, "Middle", 1);
 	obs_property_list_add_int(om, "Bottom", 2);
-	obs_properties_add_float_slider(mouth, "mouth_offset", "Vertical offset (simple mode)", -2.0, 2.0, 0.25);
-	obs_properties_add_float_slider(mouth, "mouth_h", "Mouth max height (simple mode)", 1.0, 3.0, 0.25);
+	obs_properties_add_float_slider(mouth, "mouth_offset", "Bar vertical offset", -2.0, 2.0, 0.25);
+	obs_properties_add_float_slider(mouth, "mouth_h", "Bar max height", 1.0, 3.0, 0.25);
 	obs_properties_add_color(mouth, "mouth_color", "Mouth color");
 	obs_properties_add_group(p, "mouth_group", "Mouth", OBS_GROUP_NORMAL, mouth);
 	obs_properties_add_bool(p, "guides", "Show alignment guides");
@@ -1059,7 +1356,7 @@ obs_properties_t *sa_props(void *)
 	const char *fnames[kFxCount] = {"None", "Rain", "Snow", "Sakura petals", "Autumn leaves", "Embers",
 					"Fireflies", "Bubbles", "Confetti", "Hearts", "Sparkles"};
 	for (int i = 0; i < kFxCount; i++) obs_property_list_add_int(ft, fnames[i], i);
-	obs_properties_add_path(fx, "particle_dir", "Minecraft particle texture folder", OBS_PATH_DIRECTORY, nullptr, nullptr);
+	obs_properties_add_path(fx, "particle_dir", "Minecraft particle texture folder (optional)", OBS_PATH_DIRECTORY, nullptr, nullptr);
 	obs_properties_add_float_slider(fx, "fx_density", "Amount", 0.1, 2.5, 0.05);
 	obs_properties_add_float_slider(fx, "fx_speed", "Speed", 0.2, 3.0, 0.05);
 	obs_properties_add_float_slider(fx, "fx_size", "Size", 0.4, 3.0, 0.05);
@@ -1130,6 +1427,12 @@ void *sa_create(obs_data_t *settings, obs_source_t *source)
 	si.address_w = GS_ADDRESS_CLAMP;
 	si.max_anisotropy = 1;
 	a->sampler = gs_samplerstate_create(&si);
+	char *fx_error = nullptr;
+	a->fx_effect = gs_effect_create(kTintEffect, "skin_avatar_tint.effect", &fx_error);
+	if (!a->fx_effect)
+		obs_log(LOG_WARNING, "skin avatar: particle tint shader failed (%s); particles will be untinted",
+			fx_error ? fx_error : "unknown error");
+	bfree(fx_error);
 	obs_leave_graphics();
 
 	sa_update(a, settings);
@@ -1151,6 +1454,7 @@ void sa_destroy(void *data)
 	if (a->skin_texture) gs_texture_destroy(a->skin_texture);
 	if (a->cape_texture) gs_texture_destroy(a->cape_texture);
 	clear_fx_textures(a);
+	if (a->fx_effect) gs_effect_destroy(a->fx_effect);
 	if (a->render) gs_texrender_destroy(a->render);
 	if (a->sampler) gs_samplerstate_destroy(a->sampler);
 	obs_leave_graphics();
@@ -1213,21 +1517,36 @@ void sa_tick(void *data, float dt)
 	a->armR.step(a->talk * 0.35f * nz(t * 1.3f, 3.f) * a->bounce, 40.f, 7.f, dt);
 	a->armL.step(a->talk * 0.35f * nz(t * 1.1f, 7.f) * a->bounce, 40.f, 7.f, dt);
 
-	a->next_look -= dt;
-	if (a->next_look <= 0.f) {
-		a->next_look = rnd(1.5f, 4.f);
-		float r = rnd(0.f, 1.f);
-		if (r < 0.45f) {
-			a->gaze_x = 0; a->gaze_y = 0;
-			a->look_yaw = rnd(-0.06f, 0.06f) * a->sway;
-			a->look_pitch = rnd(-0.03f, 0.04f) * a->sway;
-			a->look_roll = rnd(-0.04f, 0.04f) * a->sway;
-		} else {
-			a->gaze_x = r < 0.72f ? -1 : 1;
-			a->gaze_y = rnd(0.f, 1.f) < 0.3f ? (rnd(0.f, 1.f) < 0.5f ? -1 : 1) : 0;
-			a->look_yaw = a->gaze_x * rnd(0.08f, 0.22f) * a->sway;
-			a->look_pitch = a->gaze_y * 0.07f * a->sway;
-			a->look_roll = -a->gaze_x * 0.04f * a->sway;
+	if (a->cursor_follow) {
+		// Head (and optionally pupils) track the mouse. Right on the screen is the avatar's
+		// right as seen by the viewer; "Mirror left and right" flips it.
+		float nx = g_cursor_x.load();
+		float ny = g_cursor_y.load();
+		if (a->cursor_invert) nx = -nx;
+		const float k = a->cursor_strength;
+		a->look_yaw = nx * 0.55f * k;
+		a->look_pitch = ny * 0.30f * k;
+		a->look_roll = -nx * 0.05f * k;
+		a->gaze_x = a->cursor_eyes ? (nx > 0.3f ? 1 : (nx < -0.3f ? -1 : 0)) : 0;
+		a->gaze_y = a->cursor_eyes ? (ny > 0.35f ? 1 : (ny < -0.35f ? -1 : 0)) : 0;
+		a->next_look = 1.f;
+	} else {
+		a->next_look -= dt;
+		if (a->next_look <= 0.f) {
+			a->next_look = rnd(1.5f, 4.f);
+			float r = rnd(0.f, 1.f);
+			if (r < 0.45f) {
+				a->gaze_x = 0; a->gaze_y = 0;
+				a->look_yaw = rnd(-0.06f, 0.06f) * a->sway;
+				a->look_pitch = rnd(-0.03f, 0.04f) * a->sway;
+				a->look_roll = rnd(-0.04f, 0.04f) * a->sway;
+			} else {
+				a->gaze_x = r < 0.72f ? -1 : 1;
+				a->gaze_y = rnd(0.f, 1.f) < 0.3f ? (rnd(0.f, 1.f) < 0.5f ? -1 : 1) : 0;
+				a->look_yaw = a->gaze_x * rnd(0.08f, 0.22f) * a->sway;
+				a->look_pitch = a->gaze_y * 0.07f * a->sway;
+				a->look_roll = -a->gaze_x * 0.04f * a->sway;
+			}
 		}
 	}
 	a->hy.step(a->look_yaw + nz(t * 0.5f, 1.f) * 0.02f * a->sway, 28.f, 9.f, dt);
@@ -1413,64 +1732,148 @@ void draw_scene(Avatar *a)
 		bool blink = a->blink_left > 0.f;
 		bool dozing = pose_now == 8;
 		bool cl[2] = {blink || dozing, blink || dozing || a->expression == 7};
-		Box eb[2];
 
-		if (a->face_mode == 1) {
-			const uint8_t(*m)[8] = a->fmap;
+		const uint8_t(*m)[8] = a->fmap;
+		const bool mapOn = a->face_mode == 1;
+
+		// Where each eye is: the face map's eye cells when it has them, the simple sliders otherwise.
+		// Each side decides on its own, so a map with only one eye painted still works.
+		Box mb[2];
+		int mouthCells = 0;
+		if (mapOn) {
 			for (int r = 0; r < 8; r++) {
 				for (int c = 0; c < 8; c++) {
 					int f = m[r][c];
 					int side = (f == 1 || f == 7) ? 0 : ((f == 2 || f == 8) ? 1 : -1);
 					if (side >= 0) {
-						Box &b = eb[side];
+						Box &b = mb[side];
 						b.c0 = std::min(b.c0, (float)c);
 						b.r0 = std::min(b.r0, (float)r);
 						b.c1 = std::max(b.c1, c + 1.f);
 						b.r1 = std::max(b.r1, r + 1.f);
 						b.ok = true;
 					}
+					if (f == 5) mouthCells++;
 				}
 			}
-			for (int side = 0; side < 2; side++) {
-				int fe = side == 0 ? 1 : 2;
-				int fp = side == 0 ? 7 : 8;
-				if (cl[side]) {
+		}
+		const float sew = (float)a->eye_w;
+		const float seh = (float)a->eye_h;
+		Box eb[2];
+		bool fromMap[2];
+		for (int side = 0; side < 2; side++) {
+			fromMap[side] = mapOn && mb[side].ok;
+			if (fromMap[side]) {
+				eb[side] = mb[side];
+			} else {
+				float ex = side == 0 ? (float)a->eye_inset : 8.f - (float)a->eye_inset - sew;
+				eb[side].c0 = ex;
+				eb[side].r0 = (float)a->eye_row;
+				eb[side].c1 = ex + sew;
+				eb[side].r1 = (float)a->eye_row + seh;
+				eb[side].ok = true;
+			}
+		}
+
+		// Eyes. The eye style (Dots, Wide, Happy...) works on top of either source, and the
+		// pupils glance around in both.
+		auto gshift = [](float lo, float hi, int g) -> float {
+			return std::clamp((float)g * 0.5f, -lo, 2.f - hi);
+		};
+		for (int side = 0; side < 2; side++) {
+			const Box &b = eb[side];
+			const float sx = (b.c1 - b.c0) / 2.f;
+			const float sy = (b.r1 - b.r0) / 2.f;
+			const int fe = side == 0 ? 1 : 2;
+			const int fp = side == 0 ? 7 : 8;
+			auto er = [&](float x0, float y0, float x1, float y1, const vec4 &col) {
+				rect(b.c0 + x0 * sx, b.r0 + y0 * sy, b.c0 + x1 * sx, b.r0 + y1 * sy, col);
+			};
+
+			if (cl[side]) {
+				if (fromMap[side] && a->eye_type == 0) {
 					for (int r = 0; r < 8; r++)
 						for (int c = 0; c < 8; c++)
 							if (m[r][c] == fe || m[r][c] == fp) cell(r, c, bcol);
-					continue;
+				} else {
+					rect(b.c0, b.r0, b.c1, b.r1, bcol);
 				}
-				if (a->gaze_x == 0 && a->gaze_y == 0) continue;
-				std::vector<std::pair<int, int>> pc;
-				for (int r = 0; r < 8; r++)
-					for (int c = 0; c < 8; c++)
-						if (m[r][c] == fp) pc.push_back({r, c});
-				if (pc.empty()) continue;
-				auto inside = [&](int r, int c) {
-					return r >= 0 && r < 8 && c >= 0 && c < 8 && (m[r][c] == fe || m[r][c] == fp);
-				};
-				int cand[3][2] = {{a->gaze_x, a->gaze_y}, {a->gaze_x, 0}, {0, a->gaze_y}};
-				int sx = 0, sy = 0;
-				for (auto &cd : cand) {
-					bool ok = true;
-					for (auto &p : pc) if (!inside(p.first + cd[1], p.second + cd[0])) { ok = false; break; }
-					if (ok) { sx = cd[0]; sy = cd[1]; break; }
+				continue;
+			}
+
+			if (a->eye_type != 0) {
+				rect(b.c0, b.r0, b.c1, b.r1, tone);
+				const float dx1 = gshift(0.5f, 1.5f, a->gaze_x);
+				const float dy1 = gshift(0.5f, 1.5f, a->gaze_y);
+				switch (a->eye_type) {
+				case 1: er(0.5f + dx1, 0.f, 1.5f + dx1, 2.f, ecol); break;
+				case 2: er(0.f, 0.f, 2.f, 2.f, white); er(0.5f + dx1, 0.5f + dy1, 1.5f + dx1, 1.5f + dy1, ecol); break;
+				case 3: er(0.f, 0.5f, 2.f, 1.f, ecol); er(0.f, 1.f, 0.5f, 1.5f, ecol);
+					er(1.5f, 1.f, 2.f, 1.5f, ecol); break;
+				case 4: er(0.f, 1.f, 2.f, 2.f, white); er(0.5f + dx1, 1.f, 1.5f + dx1, 2.f, ecol);
+					er(0.f, 0.75f, 2.f, 1.f, ecol); break;
+				case 5: er(0.f, 0.f, 0.5f, 0.5f, ecol); er(1.5f, 0.f, 2.f, 0.5f, ecol);
+					er(0.75f, 0.75f, 1.25f, 1.25f, ecol);
+					er(0.f, 1.5f, 0.5f, 2.f, ecol); er(1.5f, 1.5f, 2.f, 2.f, ecol); break;
+				case 6: er(0.f, 1.f, 2.f, 1.5f, ecol); break;
+				default: break;
 				}
-				if (!sx && !sy) continue;
-				vec4 wcol = tone;
-				for (int r = 0; r < 8; r++) for (int c = 0; c < 8; c++) if (m[r][c] == fe) wcol = fcell(r, c);
-				for (auto &p : pc) cell(p.first, p.second, wcol);
-				for (auto &p : pc) cell(p.first + sy, p.second + sx, fcell(p.first, p.second));
+				continue;
 			}
-			if (a->brow_up) {
-				for (int r = 0; r < 8; r++)
-					for (int c = 0; c < 8; c++)
-						if (m[r][c] == 3 || m[r][c] == 4) cell(r, c, r > 0 ? fcell(r - 1, c) : tone);
-				for (int r = 1; r < 8; r++)
-					for (int c = 0; c < 8; c++)
-						if (m[r][c] == 3 || m[r][c] == 4) cell(r - 1, c, fcell(r, c));
+
+			// Skin eyes: only the face map can slide pupils around.
+			if (!fromMap[side] || (a->gaze_x == 0 && a->gaze_y == 0)) continue;
+			std::vector<std::pair<int, int>> pc;
+			for (int r = 0; r < 8; r++)
+				for (int c = 0; c < 8; c++)
+					if (m[r][c] == fp) pc.push_back({r, c});
+			if (pc.empty()) continue;
+			auto inside = [&](int r, int c) {
+				return r >= 0 && r < 8 && c >= 0 && c < 8 && (m[r][c] == fe || m[r][c] == fp);
+			};
+			int cand[3][2] = {{a->gaze_x, a->gaze_y}, {a->gaze_x, 0}, {0, a->gaze_y}};
+			int sxs = 0, sys = 0;
+			for (auto &cd : cand) {
+				bool ok = true;
+				for (auto &p : pc) if (!inside(p.first + cd[1], p.second + cd[0])) { ok = false; break; }
+				if (ok) { sxs = cd[0]; sys = cd[1]; break; }
 			}
-			if (a->mouth_on) {
+			if (!sxs && !sys) continue;
+			vec4 wcol = tone;
+			for (int r = 0; r < 8; r++) for (int c = 0; c < 8; c++) if (m[r][c] == fe) wcol = fcell(r, c);
+			for (auto &p : pc) cell(p.first, p.second, wcol);
+			for (auto &p : pc) cell(p.first + sys, p.second + sxs, fcell(p.first, p.second));
+		}
+
+		// Brows only exist in the face map.
+		if (mapOn && a->brow_up) {
+			for (int r = 0; r < 8; r++)
+				for (int c = 0; c < 8; c++)
+					if (m[r][c] == 3 || m[r][c] == 4) cell(r, c, r > 0 ? fcell(r - 1, c) : tone);
+			for (int r = 1; r < 8; r++)
+				for (int c = 0; c < 8; c++)
+					if (m[r][c] == 3 || m[r][c] == 4) cell(r - 1, c, fcell(r, c));
+		}
+
+		// Mouth: the map's mouth cells when it has them (and you have not forced the bar),
+		// otherwise the simple bar.
+		const bool useCells = mapOn && a->mouth_style != 1 && mouthCells > 0;
+		float mw = a->mouth_w;
+		float mx0 = 4.f - mw / 2.f;
+		float mbase = (float)a->mouth_row + a->mouth_offset;
+		float closed_h = 0.5f;
+		auto mouth_span = [&](float h, float &top, float &bot) {
+			switch (a->mouth_open_mode) {
+			case 0: top = mbase; bot = mbase + h; break;
+			case 2: top = mbase + closed_h - h; bot = mbase + closed_h; break;
+			default: top = mbase + closed_h * 0.5f - h * 0.5f;
+				 bot = mbase + closed_h * 0.5f + h * 0.5f; break;
+			}
+			top = std::max(0.f, top);
+			bot = std::min(8.f, bot);
+		};
+		if (a->mouth_on) {
+			if (useCells) {
 				vec4 tongue; vec4_set(&tongue, 0.7f, 0.25f, 0.3f, 1.f);
 				if (open > 0.12f)
 					for (int r = 0; r < 8; r++) for (int c = 0; c < 8; c++)
@@ -1478,8 +1881,16 @@ void draw_scene(Avatar *a)
 				if (open > 0.55f)
 					for (int r = 0; r < 8; r++) for (int c = 0; c < 8; c++)
 						if (m[r][c] == 6) cell(r, c, tongue);
+			} else if (open > 0.1f) {
+				float mh = closed_h + open * (a->mouth_h - closed_h);
+				float mt, mb2;
+				mouth_span(mh, mt, mb2);
+				rect(mx0, mt, mx0 + mw, mb2, mcol);
 			}
-			if (a->guides) {
+		}
+
+		if (a->guides) {
+			if (mapOn) {
 				static const float gc[8][3] = {{1.f, 0.3f, 0.6f}, {0.3f, 0.6f, 1.f}, {1.f, 0.8f, 0.2f},
 							       {0.7f, 0.5f, 1.f}, {0.f, 1.f, 1.f}, {0.2f, 1.f, 0.4f},
 							       {1.f, 0.5f, 0.1f}, {0.4f, 0.9f, 1.f}};
@@ -1491,65 +1902,15 @@ void draw_scene(Avatar *a)
 							rectz((float)c, (float)r, c + 1.f, r + 1.f, g, 4.05f);
 						}
 			}
-		} else {
-			float ey = (float)a->eye_row;
-			float ew = (float)a->eye_w;
-			float eh = (float)a->eye_h;
-			float sx = ew / 2.f;
-			float sy = eh / 2.f;
-			for (int side = 0; side < 2; side++) {
-				float ex = side == 0 ? (float)a->eye_inset : 8.f - (float)a->eye_inset - ew;
-				eb[side].c0 = ex; eb[side].r0 = ey;
-				eb[side].c1 = ex + ew; eb[side].r1 = ey + eh;
-				eb[side].ok = true;
-				auto er = [&](float x0, float y0, float x1, float y1, const vec4 &col) {
-					rect(ex + x0 * sx, ey + y0 * sy, ex + x1 * sx, ey + y1 * sy, col);
-				};
-				if (cl[side]) { rect(ex, ey, ex + ew, ey + eh, bcol); continue; }
-				if (a->eye_type != 0) rect(ex, ey, ex + ew, ey + eh, tone);
-				switch (a->eye_type) {
-				case 1: er(0.5f, 0.f, 1.5f, 2.f, ecol); break;
-				case 2: er(0.f, 0.f, 2.f, 2.f, white); er(0.5f, 0.5f, 1.5f, 1.5f, ecol); break;
-				case 3: er(0.f, 0.5f, 2.f, 1.f, ecol); er(0.f, 1.f, 0.5f, 1.5f, ecol);
-					er(1.5f, 1.f, 2.f, 1.5f, ecol); break;
-				case 4: er(0.f, 1.f, 2.f, 2.f, white); er(0.5f, 1.f, 1.5f, 2.f, ecol);
-					er(0.f, 0.75f, 2.f, 1.f, ecol); break;
-				case 5: er(0.f, 0.f, 0.5f, 0.5f, ecol); er(1.5f, 0.f, 2.f, 0.5f, ecol);
-					er(0.75f, 0.75f, 1.25f, 1.25f, ecol);
-					er(0.f, 1.5f, 0.5f, 2.f, ecol); er(1.5f, 1.5f, 2.f, 2.f, ecol); break;
-				case 6: er(0.f, 1.f, 2.f, 1.5f, ecol); break;
-				default: break;
-				}
-			}
-
-			float mw = a->mouth_w;
-			float mx0 = 4.f - mw / 2.f;
-			float mbase = (float)a->mouth_row + a->mouth_offset;
-			float closed_h = 0.5f;
-			auto mouth_span = [&](float h, float &top, float &bot) {
-				switch (a->mouth_open_mode) {
-				case 0: top = mbase; bot = mbase + h; break;
-				case 2: top = mbase + closed_h - h; bot = mbase + closed_h; break;
-				default: top = mbase + closed_h * 0.5f - h * 0.5f;
-					 bot = mbase + closed_h * 0.5f + h * 0.5f; break;
-				}
-				top = std::max(0.f, top);
-				bot = std::min(8.f, bot);
-			};
-			float mh = closed_h + open * (a->mouth_h - closed_h);
-			float mt, mb;
-			mouth_span(mh, mt, mb);
-			if (a->mouth_on && open > 0.1f) rect(mx0, mt, mx0 + mw, mb, mcol);
-
-			if (a->guides) {
-				vec4 g1, g2;
-				vec4_set(&g1, 1.f, 0.f, 1.f, 0.55f);
-				vec4_set(&g2, 0.f, 1.f, 1.f, 0.55f);
-				for (int s = 0; s < 2; s++)
-					if (eb[s].ok) rect(eb[s].c0, eb[s].r0, eb[s].c1, eb[s].r1, g1);
+			vec4 g1, g2;
+			vec4_set(&g1, 1.f, 0.f, 1.f, 0.55f);
+			vec4_set(&g2, 0.f, 1.f, 1.f, 0.55f);
+			for (int s = 0; s < 2; s++)
+				if (!fromMap[s]) rectz(eb[s].c0, eb[s].r0, eb[s].c1, eb[s].r1, g1, 4.05f);
+			if (!useCells) {
 				float gt, gb;
 				mouth_span(a->mouth_h, gt, gb);
-				rect(mx0, gt, mx0 + mw, gb, g2);
+				rectz(mx0, gt, mx0 + mw, gb, g2, 4.05f);
 			}
 		}
 
@@ -1685,13 +2046,11 @@ void draw_scene(Avatar *a)
 		gs_matrix_pop();
 	}
 
-	/* Draw particles on a camera-facing plane spanning the visible canvas. */
+	/* Particles live on a camera-facing plane through the avatar's centre. */
 	gs_matrix_push();
 	gs_matrix_translate3f(0.f, 16.f - 0.5f * P.drop, 0.f);
 	gs_matrix_rotaa4f(1.f, 0.f, 0.f, -a->cam_pitch * kPi / 180.f);
-	gs_effect_t *fxeff = obs_get_base_effect(OBS_EFFECT_DEFAULT);
-	gs_eparam_t *fximage = gs_effect_get_param_by_name(fxeff, "image");
-	fx_draw(a, fxeff, fximage);
+	fx_draw(a, obs_get_base_effect(OBS_EFFECT_DEFAULT));
 	gs_matrix_pop();
 
 	gs_matrix_pop();
@@ -1962,7 +2321,7 @@ private:
 		auto *faceGroup  = new QGroupBox(tr("Face editor"), this);
 		auto *faceLayout = new QVBoxLayout(faceGroup);
 
-		m_useMap = new QCheckBox(tr("Use this face map (instead of the simple eye sliders)"), this);
+		m_useMap = new QCheckBox(tr("Use this face map (simple eyes and mouth fill in anything it leaves empty)"), this);
 		faceLayout->addWidget(m_useMap);
 		connect(m_useMap, &QCheckBox::toggled, this, [this](bool on) {
 			if (!m_loading) ApplyInt("face_mode", on ? 1 : 0);
@@ -2216,6 +2575,43 @@ private:
 		UpdateColorButtons();
 	}
 };
+
+/* ===========================================================================
+ *  Cursor tracking (runs on the Qt UI thread; the render thread only reads the result)
+ * =========================================================================== */
+static QTimer *g_cursor_timer = nullptr;
+
+static void start_cursor_tracker()
+{
+	QCoreApplication *app = QCoreApplication::instance();
+	if (!app || g_cursor_timer) return;
+	g_cursor_timer = new QTimer(app);
+	g_cursor_timer->setInterval(16);
+	QObject::connect(g_cursor_timer, &QTimer::timeout, []() {
+		const QPoint pos = QCursor::pos();
+		QRect g;
+		const int mode = g_cursor_mode.load();
+		QScreen *primary = QGuiApplication::primaryScreen();
+		if (mode == 1) {
+			if (primary) g = primary->virtualGeometry();
+		} else if (mode == 2) {
+			if (primary) g = primary->geometry();
+		} else {
+			QScreen *scr = QGuiApplication::screenAt(pos);
+			if (!scr) scr = primary;
+			if (scr) g = scr->geometry();
+		}
+		if (g.width() <= 0 || g.height() <= 0) return;
+		const float cx = (float)g.x() + (float)g.width() * 0.5f;
+		const float cy = (float)g.y() + (float)g.height() * 0.5f;
+		const float nx = ((float)pos.x() - cx) / ((float)g.width() * 0.5f);
+		const float ny = ((float)pos.y() - cy) / ((float)g.height() * 0.5f);
+		g_cursor_x.store(std::clamp(nx, -1.f, 1.f));
+		g_cursor_y.store(std::clamp(ny, -1.f, 1.f));
+	});
+	g_cursor_timer->start();
+}
+
 /* ===========================================================================
  *  Module entry
  * =========================================================================== */
@@ -2238,6 +2634,8 @@ bool obs_module_load(void)
 	g_info.icon_type = OBS_ICON_TYPE_IMAGE;
 	obs_register_source(&g_info);
 
+	start_cursor_tracker();
+
 	auto *dock = new SkinAvatarDock();
 	if (!obs_frontend_add_dock_by_id("skin_avatar_dock", "Skin Avatar", dock)) {
 		obs_log(LOG_WARNING, "skin avatar: failed to register dock panel");
@@ -2250,6 +2648,10 @@ bool obs_module_load(void)
 
 void obs_module_unload(void)
 {
+	if (g_cursor_timer) {
+		g_cursor_timer->stop();
+		g_cursor_timer = nullptr;
+	}
 	obs_frontend_remove_dock("skin_avatar_dock");
 }
 
