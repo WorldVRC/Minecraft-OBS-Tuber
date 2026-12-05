@@ -1,4 +1,3 @@
-
 name: Build Windows plugin
 
 on:
@@ -46,6 +45,10 @@ jobs:
           $preset = Get-Content CMakePresets.json -Raw
           $preset = $preset -replace '"CMAKE_COMPILE_WARNING_AS_ERROR":\s*true', '"CMAKE_COMPILE_WARNING_AS_ERROR": false'
           $preset = $preset -replace '"ENABLE_QT":\s*false', '"ENABLE_QT": true'
+          $preset = $preset -replace '"ENABLE_FRONTEND_API":\s*false', '"ENABLE_FRONTEND_API": true'
+          if ($preset -notmatch '"ENABLE_FRONTEND_API":\s*true') {
+            throw "ENABLE_FRONTEND_API was not changed in CMakePresets.json"
+          }
           $preset | Set-Content CMakePresets.json
 
       - name: Build
