@@ -4,6 +4,9 @@ on:
   push:
   workflow_dispatch:
 
+env:
+  TEMPLATE_REF: ""
+
 jobs:
   windows-build:
     runs-on: windows-2022
@@ -19,7 +22,12 @@ jobs:
           path: mine
 
       - name: Get the OBS plugin template
-        run: git clone --depth 1 https://github.com/obsproject/obs-plugintemplate.git tpl
+        run: |
+          git clone https://github.com/obsproject/obs-plugintemplate.git tpl
+          if ($env:TEMPLATE_REF) { git -C tpl checkout $env:TEMPLATE_REF }
+          git -C tpl log -1 --format="template commit: %H (%cd)"
+          $spec = Get-Content tpl/buildspec.json -Raw | ConvertFrom-Json
+          Write-Host "pinned obs-studio: $($spec.dependencies.'obs-studio'.version)"
 
       - name: Configure plugin source
         working-directory: tpl
@@ -63,6 +71,16 @@ jobs:
           Select-String -Path build.log -Pattern 'error' -SimpleMatch |
             Select-Object -First 40 |
             ForEach-Object { $_.Line }
+
+      - name: Show OBS configure logs
+        if: failure()
+        working-directory: tpl
+        run: |
+          Get-ChildItem .deps -Recurse -Include CMakeError.log,CMakeConfigureLog.yaml -ErrorAction SilentlyContinue |
+            ForEach-Object {
+              Write-Host "===== $($_.FullName) ====="
+              Get-Content $_.FullName -Tail 60
+            }
 
       - name: Package
         working-directory: tpl
