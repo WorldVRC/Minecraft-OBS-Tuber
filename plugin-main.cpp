@@ -2084,11 +2084,17 @@ void draw_scene(Avatar *a)
 		}
 	}
 
-	if (a->cape_enabled && a->cape_texture) {
-		while (gs_effect_loop(eff, "Draw")) {
-			draw_cape(a, eff);
-		}
-	}
+if (a->cape_enabled && a->cape_texture) {
+    while (gs_effect_loop(eff, "Draw")) {
+        root_in();
+        upper_in();
+
+        draw_cape(a, eff);
+
+        gs_matrix_pop();
+        gs_matrix_pop();
+    }
+}
 
 	// Particles are drawn last so any particle in front of the avatar
 	// shows through with proper alpha blending.
@@ -2098,15 +2104,56 @@ void draw_scene(Avatar *a)
 	gs_projection_pop();
 }
 
+
 void sa_render(void *data, gs_effect_t *)
 {
-	Avatar *a = static_cast<Avatar *>(data);
-	if (!a->skin_texture) return;
-	gs_viewport_push();
-	gs_set_viewport(0, 0, (int)a->width, (int)a->height);
-	draw_scene(a);
-	gs_viewport_pop();
+    Avatar *a = static_cast<Avatar *>(data);
+    if (!a->img_loaded || !a->skin_texture) return;
+    if (!a->render)
+        a->render = gs_texrender_create(GS_RGBA, GS_Z24_S8);
+
+    gs_texrender_reset(a->render);
+
+    if (gs_texrender_begin(a->render, a->width, a->height)) {
+        vec4 clear;
+        vec4_zero(&clear);
+        gs_clear(GS_CLEAR_COLOR | GS_CLEAR_DEPTH, &clear, 1.f, 0);
+
+        gs_enable_depth_test(true);
+        gs_depth_function(GS_LEQUAL);
+        gs_set_cull_mode(GS_NEITHER);
+
+        gs_blend_state_push();
+        gs_blend_function_separate(
+            GS_BLEND_SRCALPHA,
+            GS_BLEND_INVSRCALPHA,
+            GS_BLEND_ONE,
+            GS_BLEND_INVSRCALPHA
+        );
+
+        draw_scene(a);
+
+        gs_blend_state_pop();
+        gs_enable_depth_test(false);
+        gs_texrender_end(a->render);
+    }
+
+    gs_texture_t *tex = gs_texrender_get_texture(a->render);
+    if (!tex) return;
+
+    gs_effect_t *eff = obs_get_base_effect(OBS_EFFECT_DEFAULT);
+    gs_eparam_t *p = gs_effect_get_param_by_name(eff, "image");
+    gs_effect_set_texture(p, tex);
+
+    gs_blend_state_push();
+    gs_blend_function(GS_BLEND_ONE, GS_BLEND_INVSRCALPHA);
+
+    while (gs_effect_loop(eff, "Draw"))
+        gs_draw_sprite(tex, GS_FLIP_V, a->width, a->height);
+
+    gs_blend_state_pop();
 }
+
 
 /* ---------- cursor polling ---------- */
 void update_cursor_position()
