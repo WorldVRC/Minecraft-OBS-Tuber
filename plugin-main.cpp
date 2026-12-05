@@ -2160,15 +2160,38 @@ void init_skin_avatar_info()
     skin_avatar_info.video_render = sa_render;
 }
 
+/* ---------- registration ---------- */
+} // namespace
+
+static obs_source_info skin_avatar_info{};
+
 bool obs_module_load(void)
 {
-	obs_register_source(&skin_avatar_info);
-	QTimer::singleShot(0, []{
-		static QTimer *timer = nullptr;
-		if (timer) return;
-		timer = new QTimer(QCoreApplication::instance());
-		QObject::connect(timer, &QTimer::timeout, []{ update_cursor_position(); });
-		timer->start(16);
-	});
-	return true;
+    skin_avatar_info.id = "skin_avatar";
+    skin_avatar_info.type = OBS_SOURCE_TYPE_INPUT;
+    skin_avatar_info.output_flags =
+        OBS_SOURCE_VIDEO | OBS_SOURCE_CUSTOM_DRAW | OBS_SOURCE_SRGB;
+    skin_avatar_info.get_name = sa_name;
+    skin_avatar_info.create = sa_create;
+    skin_avatar_info.destroy = sa_destroy;
+    skin_avatar_info.update = sa_update;
+    skin_avatar_info.get_defaults = sa_defaults;
+    skin_avatar_info.get_properties = sa_props;
+    skin_avatar_info.get_width = sa_width;
+    skin_avatar_info.get_height = sa_height;
+    skin_avatar_info.video_tick = sa_tick;
+    skin_avatar_info.video_render = sa_render;
+
+    obs_register_source(&skin_avatar_info);
+
+    QTimer::singleShot(0, [] {
+        static QTimer *timer = nullptr;
+        if (timer) return;
+        timer = new QTimer(QCoreApplication::instance());
+        QObject::connect(timer, &QTimer::timeout, [] {
+            update_cursor_position();
+        });
+        timer->start(16);
+    });
+    return true;
 }
