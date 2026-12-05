@@ -1,13 +1,18 @@
+
 name: Build Windows plugin
+
 on:
   push:
   workflow_dispatch:
+
 jobs:
   windows-build:
-    runs-on: windows-2022
+    runs-on: windows-2025-vs2026
+
     defaults:
       run:
         shell: pwsh
+
     steps:
       - name: Check out this repo
         uses: actions/checkout@v4
@@ -17,21 +22,29 @@ jobs:
       - name: Get the OBS plugin template
         run: git clone --depth 1 https://github.com/obsproject/obs-plugintemplate.git tpl
 
-      - name: Drop in the skin avatar source
+      - name: Configure plugin source
         working-directory: tpl
         run: |
-          if (-not (Test-Path ../mine/plugin-main.cpp)) { throw "plugin-main.cpp must be in the root of your repo" }
-          Remove-Item src/plugin-main.c
+          if (-not (Test-Path ../mine/plugin-main.cpp)) {
+            throw "plugin-main.cpp must be in the root of your repo"
+          }
+
+          if (-not (Test-Path ../mine/CMakeLists.txt)) {
+            throw "CMakeLists.txt must be in the root of your repo"
+          }
+
+          Remove-Item src/plugin-main.c -ErrorAction SilentlyContinue
           Copy-Item ../mine/plugin-main.cpp src/plugin-main.cpp
-          (Get-Content CMakeLists.txt -Raw) -replace 'src/plugin-main\.c\b', 'src/plugin-main.cpp' | Set-Content CMakeLists.txt
+          Copy-Item ../mine/CMakeLists.txt ./CMakeLists.txt
+
           $j = Get-Content buildspec.json -Raw | ConvertFrom-Json
           $j.name = 'skin-avatar'
           $j.displayName = 'Minecraft Skin Avatar'
           $j.version = '0.1.0'
           $j | ConvertTo-Json -Depth 10 | Set-Content buildspec.json
+
           $preset = Get-Content CMakePresets.json -Raw
           $preset = $preset -replace '"CMAKE_COMPILE_WARNING_AS_ERROR":\s*true', '"CMAKE_COMPILE_WARNING_AS_ERROR": false'
-          $preset = $preset -replace '"ENABLE_FRONTEND_API":\s*false', '"ENABLE_FRONTEND_API": true'
           $preset = $preset -replace '"ENABLE_QT":\s*false', '"ENABLE_QT": true'
           $preset | Set-Content CMakePresets.json
 
@@ -44,7 +57,9 @@ jobs:
         working-directory: tpl
         run: |
           Write-Host "===== ERRORS ====="
-          Select-String -Path build.log -Pattern 'error' -SimpleMatch | Select-Object -First 40 | ForEach-Object { $_.Line }
+          Select-String -Path build.log -Pattern 'error' -SimpleMatch |
+            Select-Object -First 40 |
+            ForEach-Object { $_.Line }
 
       - name: Package
         working-directory: tpl
