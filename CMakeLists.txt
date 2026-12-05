@@ -20,7 +20,7 @@ find_package(libobs REQUIRED)
 target_link_libraries(${CMAKE_PROJECT_NAME} PRIVATE OBS::libobs)
 
 if(ENABLE_QT)
-    find_package(Qt6 6.10 COMPONENTS Widgets Core REQUIRED)
+    find_package(Qt6 6.8 COMPONENTS Widgets Core REQUIRED)
 
     target_link_libraries(
         ${CMAKE_PROJECT_NAME}
