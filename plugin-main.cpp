@@ -73,6 +73,7 @@ struct Spring {
 
 struct Pose {
 	float lean, drop, lift, hp, hy, hr, arx, arz, alx, alz, legx, legy;
+	float lsr, lsl, elr, ell, knr, knl, fzr, fzl;
 };
 
 struct Particle {
@@ -81,7 +82,7 @@ struct Particle {
 };
 
 const int kEyeTypeCount = 7;
-const int kPoseCount = 12;
+const int kPoseCount = 14;
 const int kExprCount = 8;
 const int kViewCount = 5;
 const int kFxCount = 12;
@@ -426,12 +427,19 @@ void emit_quad(V3 a, V3 b, V3 c, V3 d, float u0, float v0, float u1, float v1)
 	tri_vert(d, u0, v1);
 }
 
-void emit_box(const TexInfo &t, float ux, float uy, float w, float h, float d, V3 c, float inf, bool mirror)
+void emit_box(const TexInfo &t, float ux, float uy, float w, float h, float d, V3 c, float inf, bool mirror,
+	      int r0 = 0, int rn = -1)
 {
+	if (rn < 0) rn = (int)h - r0;
+	const bool top_end = r0 == 0;
+	const bool bot_end = r0 + rn >= (int)h;
+
 	float hx = w / 2 + inf, hy = h / 2 + inf, hz = d / 2 + inf;
 	float x0 = c.x - hx, x1 = c.x + hx;
-	float y0 = c.y - hy, y1 = c.y + hy;
 	float z0 = c.z - hz, z1 = c.z + hz;
+	float unit = (hy * 2.f) / h;
+	float y1 = c.y + hy - (float)r0 * unit;
+	float y0 = c.y + hy - (float)(r0 + rn) * unit;
 
 	auto face = [&](V3 a, V3 b, V3 cc, V3 dd, float px, float py, float pw, float ph) {
 		float u0 = px * t.k / t.w, u1 = (px + pw) * t.k / t.w;
@@ -440,14 +448,21 @@ void emit_box(const TexInfo &t, float ux, float uy, float w, float h, float d, V
 		emit_quad(a, b, cc, dd, u0, v0, u1, v1);
 	};
 
-	face({x0, y1, z1}, {x1, y1, z1}, {x1, y0, z1}, {x0, y0, z1}, ux + d, uy + d, w, h);
-	face({x1, y1, z0}, {x0, y1, z0}, {x0, y0, z0}, {x1, y0, z0}, ux + d + w + d, uy + d, w, h);
-	face({x0, y1, z0}, {x1, y1, z0}, {x1, y1, z1}, {x0, y1, z1}, ux + d, uy, w, d);
-	face({x0, y0, z0}, {x1, y0, z0}, {x1, y0, z1}, {x0, y0, z1}, ux + d + w, uy, w, d);
+	const float row0 = uy + d + (float)r0;
+	face({x0, y1, z1}, {x1, y1, z1}, {x1, y0, z1}, {x0, y0, z1}, ux + d, row0, w, (float)rn);
+	face({x1, y1, z0}, {x0, y1, z0}, {x0, y0, z0}, {x1, y0, z0}, ux + d + w + d, row0, w, (float)rn);
+	if (top_end)
+		face({x0, y1, z0}, {x1, y1, z0}, {x1, y1, z1}, {x0, y1, z1}, ux + d, uy, w, d);
+	else
+		face({x0, y1, z0}, {x1, y1, z0}, {x1, y1, z1}, {x0, y1, z1}, ux + d, row0 + 0.5f, w, 0.f);
+	if (bot_end)
+		face({x0, y0, z0}, {x1, y0, z0}, {x1, y0, z1}, {x0, y0, z1}, ux + d + w, uy, w, d);
+	else
+		face({x0, y0, z0}, {x1, y0, z0}, {x1, y0, z1}, {x0, y0, z1}, ux + d, row0 + (float)rn - 0.5f, w, 0.f);
 	float rx = mirror ? ux + d + w : ux;
 	float lx = mirror ? ux : ux + d + w;
-	face({x0, y1, z0}, {x0, y1, z1}, {x0, y0, z1}, {x0, y0, z0}, rx, uy + d, d, h);
-	face({x1, y1, z1}, {x1, y1, z0}, {x1, y0, z0}, {x1, y0, z1}, lx, uy + d, d, h);
+	face({x0, y1, z0}, {x0, y1, z1}, {x0, y0, z1}, {x0, y0, z0}, rx, row0, d, (float)rn);
+	face({x1, y1, z1}, {x1, y1, z0}, {x1, y0, z0}, {x1, y0, z1}, lx, row0, d, (float)rn);
 }
 
 // A single visible outer-layer texel becomes a small textured voxel. All six
@@ -470,8 +485,13 @@ void emit_skin_voxel(const TexInfo &t, int px, int py, float x0, float x1,
 
 void emit_voxel_box(const TexInfo &t, const std::vector<uint8_t> &alpha,
 		    float ux, float uy, float w, float h, float d, V3 c,
-		    float inflation, float depth, bool mirror)
+		    float inflation, float depth, bool mirror, int r0 = 0, int rn = -1)
 {
+	const int H = (int)h;
+	if (rn < 0) rn = H - r0;
+	const bool top_end = r0 == 0;
+	const bool bot_end = r0 + rn >= H;
+
 	const float hx = w * 0.5f + inflation;
 	const float hy = h * 0.5f + inflation;
 	const float hz = d * 0.5f + inflation;
@@ -494,7 +514,7 @@ void emit_voxel_box(const TexInfo &t, const std::vector<uint8_t> &alpha,
 	const float sz = (z1 - z0) / d;
 
 	// Front and back faces.
-	for (int row = 0; row < (int)h; ++row) {
+	for (int row = r0; row < r0 + rn; ++row) {
 		for (int col = 0; col < (int)w; ++col) {
 			int fy = (int)uy + (int)d + row;
 			int fx = tex_x((int)ux + (int)d, (int)w, col);
@@ -539,7 +559,7 @@ void emit_voxel_box(const TexInfo &t, const std::vector<uint8_t> &alpha,
 			float zb = z0 + (row + 1) * sz;
 
 			// Top.
-			if (visible(tx, ty)) {
+			if (top_end && visible(tx, ty)) {
 				emit_skin_voxel(t, tx, ty,
 					xa, xb,
 					y1 - thick * 0.35f,
@@ -550,7 +570,7 @@ void emit_voxel_box(const TexInfo &t, const std::vector<uint8_t> &alpha,
 			int bx = tex_x((int)(ux + d + w), (int)w, col);
 
 			// Bottom.
-			if (visible(bx, ty)) {
+			if (bot_end && visible(bx, ty)) {
 				emit_skin_voxel(t, bx, ty,
 					xa, xb,
 					y0 - thick * 0.65f,
@@ -564,7 +584,7 @@ void emit_voxel_box(const TexInfo &t, const std::vector<uint8_t> &alpha,
 	const int right_u = mirror ? (int)(ux + d + w) : (int)ux;
 	const int left_u = mirror ? (int)ux : (int)(ux + d + w);
 
-	for (int row = 0; row < (int)h; ++row) {
+	for (int row = r0; row < r0 + rn; ++row) {
 		for (int col = 0; col < (int)d; ++col) {
 			int sy = (int)uy + (int)d + row;
 
@@ -768,14 +788,14 @@ void load_fx_textures(Avatar *a, const std::string &directory)
 
 int fx_base_count(int type)
 {
-	static const int n[kFxCount] = {0, 220, 160, 55, 45, 60, 26, 34, 80, 12, 30, 20};
+	static const int n[kFxCount] = {0, 220, 160, 55, 45, 60, 26, 34, 80, 16, 45, 32};
 	return n[type];
 }
 
 // How wide the sprite is in avatar units (1 unit = 1 skin pixel), before the Size slider.
 float fx_nominal_width(int type)
 {
-	static const float w[kFxCount] = {0.f, 0.5f, 2.f, 4.2f, 4.8f, 3.2f, 2.6f, 2.4f, 3.f, 7.5f, 3.8f, 5.f};
+	static const float w[kFxCount] = {0.f, 0.5f, 1.6f, 2.6f, 3.0f, 2.2f, 1.8f, 1.8f, 2.2f, 4.0f, 2.4f, 3.0f};
 	return w[type];
 }
 
@@ -803,10 +823,10 @@ void fx_spawn(Avatar *a, Particle &p, bool initial)
 	p.ci = (int)rnd(0.f, 5.99f);
 	p.life = p.maxlife = 1e9f;
 	p.vx = p.vy = p.vz = 0.f;
-	p.size = rnd(0.8f, 1.25f);
+	p.size = rnd(0.8f, 1.2f);
 	p.rot = 0.f;
 	p.spin = 0.f;
-	p.z = (ty == 9 || ty == 10) ? rnd(-1.f, zmax * 0.8f) : rnd(-14.f, zmax);
+	p.z = rnd(-14.f, zmax);
 	float hw, hh;
 	fx_bounds(a, p.z, hw, hh);
 	p.x = rnd(-hw, hw);
@@ -817,7 +837,6 @@ void fx_spawn(Avatar *a, Particle &p, bool initial)
 	case 3: p.y = top(); p.vy = -rnd(5.f, 9.f); p.spin = rnd(-1.5f, 1.5f); break;
 	case 4: p.y = top(); p.vy = -rnd(7.f, 12.f); p.spin = rnd(-2.5f, 2.5f); break;
 	case 5:
-		p.x = rnd(-hw * 0.7f, hw * 0.7f);
 		p.y = initial ? rnd(-hh, hh) : rnd(-hh, -hh * 0.4f);
 		p.vy = rnd(8.f, 16.f);
 		p.life = p.maxlife = rnd(1.6f, 3.4f);
@@ -832,23 +851,19 @@ void fx_spawn(Avatar *a, Particle &p, bool initial)
 		break;
 	case 8: p.y = top(); p.vy = -rnd(14.f, 24.f); p.spin = rnd(-6.f, 6.f); break;
 	case 9:
-		p.x = rnd(-12.f, 12.f);
-		p.y = rnd(2.f, 18.f);
+		p.y = initial ? rnd(-hh, hh) : rnd(-hh, hh * 0.4f);
 		p.vy = rnd(5.f, 9.f);
 		p.life = p.maxlife = rnd(2.4f, 3.6f);
 		if (initial) p.life *= rnd(0.05f, 1.f);
 		break;
 	case 10:
-		p.x = rnd(-16.f, 16.f);
-		p.y = rnd(-14.f, 22.f);
+		p.y = rnd(-hh, hh);
 		p.vy = rnd(0.5f, 2.f);
 		p.life = p.maxlife = rnd(1.0f, 2.2f);
 		if (initial) p.life *= rnd(0.05f, 1.f);
 		break;
 	case 11:
-		p.z = rnd(-4.f, zmax * 0.9f);
-		p.x = rnd(-16.f, 16.f);
-		p.y = initial ? rnd(-20.f, 24.f) : rnd(-20.f, -10.f);
+		p.y = initial ? rnd(-hh, hh) : rnd(-hh, -hh * 0.3f);
 		p.vy = rnd(2.f, 5.f);
 		p.spin = rnd(-0.8f, 0.8f);
 		p.life = p.maxlife = rnd(2.0f, 4.0f);
@@ -1098,25 +1113,131 @@ Pose pose_target(int idx, float t)
 	Pose p;
 	std::memset(&p, 0, sizeof(p));
 	switch (idx) {
-	case 1: p.drop = 10.f; p.legx = -1.4137f; p.legy = 0.314f; p.arx = p.alx = -0.628f; break;
-	case 2: p.arx = -2.9f; p.arz = -0.25f + std::sin(t * 8.f) * 0.35f; p.hr = -0.08f; break;
-	case 3: p.arx = p.alx = -2.8f; p.arz = -0.3f; p.alz = 0.3f; p.lift = std::fabs(std::sin(t * 6.f)) * 2.f; break;
-	case 4: p.arz = -0.5f; p.alz = 0.5f; p.arx = p.alx = -0.15f; p.hr = 0.1f; p.lift = 0.4f; break;
-	case 5: p.arz = -0.62f; p.alz = 0.62f; break;
-	case 6: p.arx = p.alx = -0.95f; p.arz = 0.75f; p.alz = -0.75f; break;
-	case 7: p.arx = -2.0f; p.arz = 0.4f; p.hp = 0.1f; p.hr = -0.12f; p.lean = 0.05f; break;
-	case 8: p.lean = 0.2f; p.hp = 0.5f; p.hr = 0.1f; p.arx = p.alx = -0.2f; break;
-	case 9: p.lean = 0.25f; p.hp = -0.12f; break;
+	case 1:
+		p.drop = 5.f;
+		p.legx = -1.35f;
+		p.legy = 0.314f;
+		p.knr = p.knl = 1.35f;
+		p.arx = p.alx = -0.628f;
+		p.elr = p.ell = -0.9f;
+		break;
+	case 2:
+		p.arx = -2.7f;
+		p.arz = -0.3f;
+		p.elr = -0.5f;
+		p.fzr = std::sin(t * 9.f) * 0.7f;
+		p.hr = -0.08f;
+		break;
+	case 3: {
+		float h = std::fabs(std::sin(t * 6.f));
+		float ph = 0.35f * (1.f - h);
+		p.arx = p.alx = -2.8f;
+		p.arz = -0.3f;
+		p.alz = 0.3f;
+		p.elr = p.ell = -0.2f - 0.5f * std::fabs(std::sin(t * 6.f + 1.2f));
+		p.lift = h * 2.f;
+		p.legx = -ph;
+		p.knr = p.knl = ph * 2.f;
+		p.drop = 12.f * (1.f - std::cos(ph));
+		break;
+	}
+	case 4:
+		p.arx = p.alx = -0.1f;
+		p.arz = -0.3f;
+		p.alz = 0.3f;
+		p.elr = p.ell = -1.2f;
+		p.hr = 0.1f;
+		p.lift = 0.4f;
+		break;
+	case 5:
+		p.arx = p.alx = 0.15f;
+		p.arz = -0.7f;
+		p.alz = 0.7f;
+		p.fzr = 1.3f;
+		p.fzl = -1.3f;
+		break;
+	case 6:
+		p.arx = -0.9f;
+		p.alx = -1.0f;
+		p.fzr = 1.4f;
+		p.fzl = -1.4f;
+		p.elr = p.ell = -0.4f;
+		break;
+	case 7:
+		p.arx = -0.9f;
+		p.arz = 0.2f;
+		p.elr = -2.1f;
+		p.fzr = 0.5f;
+		p.alx = -0.2f;
+		p.ell = -0.5f;
+		p.hp = 0.1f;
+		p.hr = -0.12f;
+		p.lean = 0.05f;
+		break;
+	case 8:
+		p.lean = 0.2f;
+		p.hp = 0.5f;
+		p.hr = 0.1f;
+		p.arx = p.alx = -0.2f;
+		p.elr = p.ell = -0.3f;
+		break;
+	case 9:
+		p.lean = 0.25f;
+		p.hp = -0.12f;
+		p.elr = p.ell = -0.35f;
+		break;
 	case 10: {
 		float h = std::fabs(std::sin(t * 5.5f));
+		float ph = 0.5f * (1.f - h);
 		p.lift = h * 3.f;
+		p.legx = -ph;
+		p.knr = p.knl = ph * 2.f;
+		p.drop = 12.f * (1.f - std::cos(ph));
 		p.arx = p.alx = -0.5f * h;
 		p.arz = -0.15f * h;
 		p.alz = 0.15f * h;
+		p.elr = p.ell = -0.3f - 0.6f * h;
 		break;
 	}
-	case 11: p.lift = 2.5f + std::sin(t * 2.f) * 0.8f; p.legx = 0.15f; p.arx = p.alx = -0.1f;
-		 p.arz = -0.2f; p.alz = 0.2f; break;
+	case 11:
+		p.lift = 2.5f + std::sin(t * 2.f) * 0.8f;
+		p.legx = 0.15f;
+		p.knr = p.knl = 0.5f;
+		p.arx = p.alx = -0.1f;
+		p.arz = -0.2f;
+		p.alz = 0.2f;
+		p.elr = p.ell = -0.25f;
+		break;
+	case 12: {
+		float ph = t * 5.5f;
+		float s = std::sin(ph), c = std::cos(ph);
+		p.lsr = s * 0.65f;
+		p.lsl = -s * 0.65f;
+		p.knr = std::max(0.f, -c) * 1.1f;
+		p.knl = std::max(0.f, c) * 1.1f;
+		p.arx = -s * 0.6f;
+		p.alx = s * 0.6f;
+		p.elr = -0.2f - std::max(0.f, s) * 0.5f;
+		p.ell = -0.2f - std::max(0.f, -s) * 0.5f;
+		p.lift = std::fabs(c) * 0.7f;
+		p.lean = 0.04f;
+		break;
+	}
+	case 13: {
+		float ph = t * 8.5f;
+		float s = std::sin(ph), c = std::cos(ph);
+		p.lsr = s * 1.1f;
+		p.lsl = -s * 1.1f;
+		p.knr = std::max(0.f, -c) * 1.9f;
+		p.knl = std::max(0.f, c) * 1.9f;
+		p.arx = -s * 1.0f;
+		p.alx = s * 1.0f;
+		p.elr = -1.2f - std::max(0.f, s) * 0.4f;
+		p.ell = -1.2f - std::max(0.f, -s) * 0.4f;
+		p.lift = 0.8f + std::fabs(c) * 1.4f;
+		p.lean = 0.18f;
+		break;
+	}
 	default: break;
 	}
 	return p;
@@ -1328,7 +1449,8 @@ obs_properties_t *sa_props(void *)
 	obs_properties_t *pg = obs_properties_create();
 	obs_property_t *po = obs_properties_add_list(pg, "pose", "Pose", OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_INT);
 	const char *pnames[kPoseCount] = {"Standing", "Sitting", "Wave", "Cheer", "Shrug", "Hands on hips",
-					  "Arms crossed", "Thinking", "Dozing", "Lean forward", "Hop", "Float"};
+					  "Arms crossed", "Thinking", "Dozing", "Lean forward", "Hop", "Float",
+					  "Walk", "Run"};
 	for (int i = 0; i < kPoseCount; i++) obs_property_list_add_int(po, pnames[i], i);
 	obs_properties_add_bool(pg, "sitting", "Sitting (overrides pose)");
 	obs_property_t *ex = obs_properties_add_list(pg, "expression", "Expression", OBS_COMBO_TYPE_LIST,
@@ -1529,7 +1651,7 @@ void sa_tick(void *data, float dt)
 	}
 
 	Pose tg = pose_target(a->sitting ? 1 : a->pose, t);
-	float kk = 1.f - std::exp(-dt * 7.f);
+	float kk = 1.f - std::exp(-dt * 9.f);
 	float *c = reinterpret_cast<float *>(&a->cur);
 	const float *g = reinterpret_cast<const float *>(&tg);
 	for (size_t i = 0; i < sizeof(Pose) / sizeof(float); i++) c[i] += (g[i] - c[i]) * kk;
@@ -1628,6 +1750,8 @@ void draw_scene(Avatar *a)
 	float idle_arm = std::sin(t * 1.5f) * 0.03f;
 	float rarm = P.arx + a->armR.x + idle_arm;
 	float larm = P.alx + a->armL.x - idle_arm;
+	float relbow = P.elr - 0.06f - a->talk * 0.35f * (0.5f + 0.5f * nz(t * 2.1f, 5.f));
+	float lelbow = P.ell - 0.06f - a->talk * 0.35f * (0.5f + 0.5f * nz(t * 1.9f, 9.f));
 
 	float aspect = (float)a->width / (float)a->height;
 	float dist = 46.f / std::max(0.1f, a->cam_zoom);
@@ -1664,17 +1788,27 @@ void draw_scene(Avatar *a)
 		gs_matrix_rotaa4f(0.f, 0.f, 1.f, head_roll);
 	};
 
-	auto box = [&](float ux, float uy, float w, float h, float d, float cx, float cy, float cz, float inf, bool mir, bool voxel) {
+	auto box = [&](float ux, float uy, float w, float h, float d, float cx, float cy, float cz, float inf, bool mir, bool voxel, int r0, int rn) {
 		gs_render_start(true);
 		if (voxel && a->skin_layers)
-			emit_voxel_box(ti, a->overlay_alpha, ux, uy, w, h, d, {cx, cy, cz}, inf, a->layer_depth, mir);
+			emit_voxel_box(ti, a->overlay_alpha, ux, uy, w, h, d, {cx, cy, cz}, inf, a->layer_depth, mir, r0, rn);
 		else
-			emit_box(ti, ux, uy, w, h, d, {cx, cy, cz}, inf, mir);
+			emit_box(ti, ux, uy, w, h, d, {cx, cy, cz}, inf, mir, r0, rn);
 		gs_vertbuffer_t *vb = gs_render_save();
 		if (!vb) return;
 		gs_load_vertexbuffer(vb);
 		gs_draw(GS_TRIS, 0, 0);
 		gs_vertexbuffer_destroy(vb);
+	};
+
+	auto seg = [&](float ux, float uy, float w, float d, float inf, bool mir, bool voxel, float bend, float roll) {
+		box(ux, uy, w, 12.f, d, 0.f, -6.f, 0.f, inf, mir, voxel, 0, 6);
+		gs_matrix_push();
+		gs_matrix_translate3f(0.f, -6.f, 0.f);
+		gs_matrix_rotaa4f(1.f, 0.f, 0.f, bend);
+		gs_matrix_rotaa4f(0.f, 0.f, 1.f, roll);
+		box(ux, uy, w, 12.f, d, 0.f, 0.f, 0.f, inf, mir, voxel, 6, 6);
+		gs_matrix_pop();
 	};
 
 	gs_effect_t *eff = obs_get_base_effect(OBS_EFFECT_DEFAULT);
@@ -1692,38 +1826,38 @@ void draw_scene(Avatar *a)
 		gs_matrix_push();
 		gs_matrix_translate3f(-2.f, 12.f, 0.f);
 		gs_matrix_rotaa4f(0.f, 1.f, 0.f, -P.legy);
-		gs_matrix_rotaa4f(1.f, 0.f, 0.f, P.legx);
-		box(0, 16 + uo, 4, 12, 4, 0, -6, 0, inf, false, ov != 0);
+		gs_matrix_rotaa4f(1.f, 0.f, 0.f, P.legx + P.lsr);
+		seg(0, 16 + uo, 4, 4, inf, false, ov != 0, P.knr, 0.f);
 		gs_matrix_pop();
 
 		gs_matrix_push();
 		gs_matrix_translate3f(2.f, 12.f, 0.f);
 		gs_matrix_rotaa4f(0.f, 1.f, 0.f, P.legy);
-		gs_matrix_rotaa4f(1.f, 0.f, 0.f, P.legx);
-		if (modern) box(ov ? 0 : 16, 48, 4, 12, 4, 0, -6, 0, inf, false, ov != 0);
-		else box(0, 16, 4, 12, 4, 0, -6, 0, inf, true, ov != 0);
+		gs_matrix_rotaa4f(1.f, 0.f, 0.f, P.legx + P.lsl);
+		if (modern) seg(ov ? 0 : 16, 48, 4, 4, inf, false, ov != 0, P.knl, 0.f);
+		else seg(0, 16, 4, 4, inf, true, ov != 0, P.knl, 0.f);
 		gs_matrix_pop();
 
 		upper_in();
-		box(16, 16 + uo, 8, 12, 4, 0, 18, 0, inf, false, ov != 0);
+		box(16, 16 + uo, 8, 12, 4, 0, 18, 0, inf, false, ov != 0, 0, -1);
 
 		gs_matrix_push();
 		gs_matrix_translate3f(-4.f - aw / 2.f, 24.f, 0.f);
 		gs_matrix_rotaa4f(1.f, 0.f, 0.f, rarm);
 		gs_matrix_rotaa4f(0.f, 0.f, 1.f, P.arz + 0.03f);
-		box(40, 16 + uo, aw, 12, 4, 0, -6, 0, inf, false, ov != 0);
+		seg(40, 16 + uo, aw, 4, inf, false, ov != 0, relbow, P.fzr);
 		gs_matrix_pop();
 
 		gs_matrix_push();
 		gs_matrix_translate3f(4.f + aw / 2.f, 24.f, 0.f);
 		gs_matrix_rotaa4f(1.f, 0.f, 0.f, larm);
 		gs_matrix_rotaa4f(0.f, 0.f, 1.f, P.alz - 0.03f);
-		if (modern) box(ov ? 48 : 32, 48, aw, 12, 4, 0, -6, 0, inf, false, ov != 0);
-		else box(40, 16, aw, 12, 4, 0, -6, 0, inf, true, ov != 0);
+		if (modern) seg(ov ? 48 : 32, 48, aw, 4, inf, false, ov != 0, lelbow, P.fzl);
+		else seg(40, 16, aw, 4, inf, true, ov != 0, lelbow, P.fzl);
 		gs_matrix_pop();
 
 		head_in();
-		box(ov ? 32 : 0, 0, 8, 8, 8, 0, 4, 0, 0.f, false, ov != 0);
+		box(ov ? 32 : 0, 0, 8, 8, 8, 0, 4, 0, 0.f, false, ov != 0, 0, -1);
 		gs_matrix_pop();
 
 		gs_matrix_pop();
@@ -2023,7 +2157,7 @@ void draw_scene(Avatar *a)
 				// Legacy 64x32 skins only contain the hat/ head overlay.
 				root_in();
 				head_in();
-				box(32, 0, 8, 8, 8, 0, 4, 0, 0.5f, false, true);
+				box(32, 0, 8, 8, 8, 0, 4, 0, 0.5f, false, true, 0, -1);
 				gs_matrix_pop();
 				gs_matrix_pop();
 			}
@@ -2425,7 +2559,7 @@ private:
 		m_poseCombo = new QComboBox(this);
 		m_poseCombo->addItems({tr("Standing"), tr("Sitting"), tr("Wave"), tr("Cheer"), tr("Shrug"),
 				       tr("Hands on hips"), tr("Arms crossed"), tr("Thinking"), tr("Dozing"),
-				       tr("Lean forward"), tr("Hop"), tr("Float")});
+				       tr("Lean forward"), tr("Hop"), tr("Float"), tr("Walk"), tr("Run")});
 		presetGrid->addWidget(m_poseCombo, 0, 1);
 		presetGrid->addWidget(new QLabel(tr("Expression:"), this), 1, 0);
 		m_exprCombo = new QComboBox(this);
@@ -2436,7 +2570,7 @@ private:
 		m_fxCombo = new QComboBox(this);
 		m_fxCombo->addItems({tr("None"), tr("Rain"), tr("Snow"), tr("Sakura petals"),
 				     tr("Autumn leaves"), tr("Embers"), tr("Fireflies"), tr("Bubbles"),
-				     tr("Confetti"), tr("Hearts"), tr("Sparkles")});
+				     tr("Confetti"), tr("Hearts"), tr("Sparkles"), tr("Enchanting glyphs")});
 		presetGrid->addWidget(m_fxCombo, 2, 1);
 		root->addWidget(presetGroup);
 		connect(m_poseCombo, QOverload<int>::of(&QComboBox::currentIndexChanged),
