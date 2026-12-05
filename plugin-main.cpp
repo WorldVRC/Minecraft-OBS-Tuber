@@ -2140,25 +2140,33 @@ void update_cursor_position()
 /* ---------- registration ---------- */
 } // namespace
 
-struct obs_source_info skin_avatar_info = {};
-
-void init_skin_avatar_info()
-{
-    skin_avatar_info.id = "skin_avatar";
-    skin_avatar_info.type = OBS_SOURCE_TYPE_INPUT;
-    skin_avatar_info.output_flags =
-        OBS_SOURCE_VIDEO | OBS_SOURCE_CUSTOM_DRAW | OBS_SOURCE_SRGB;
-    skin_avatar_info.get_name = sa_name;
-    skin_avatar_info.create = sa_create;
-    skin_avatar_info.destroy = sa_destroy;
-    skin_avatar_info.update = sa_update;
-    skin_avatar_info.get_defaults = sa_defaults;
-    skin_avatar_info.get_properties = sa_props;
-    skin_avatar_info.get_width = sa_width;
-    skin_avatar_info.get_height = sa_height;
-    skin_avatar_info.video_tick = sa_tick;
-    skin_avatar_info.video_render = sa_render;
-}
+struct obs_source_info skin_avatar_info = {
+    "skin_avatar",
+    OBS_SOURCE_TYPE_INPUT,
+    OBS_SOURCE_VIDEO | OBS_SOURCE_CUSTOM_DRAW | OBS_SOURCE_SRGB,
+    sa_name,
+    sa_create,
+    sa_destroy,
+    sa_update,
+    nullptr,        // get_defaults2
+    sa_defaults,    // get_defaults
+    sa_props,
+    nullptr,        // icon_type
+    nullptr,        // media_play_pause
+    nullptr,        // media_restart
+    nullptr,        // media_stop
+    nullptr,        // media_next
+    nullptr,        // media_previous
+    nullptr,        // audio_render
+    nullptr,        // enum_active_sources
+    nullptr,        // save
+    nullptr,        // load
+    sa_width,
+    sa_height,
+    nullptr,        // get_defaults2? (only if present in your exact header)
+    sa_tick,
+    sa_render,
+};
 
 bool obs_module_load(void)
 {
