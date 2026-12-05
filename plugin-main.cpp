@@ -1,5 +1,4 @@
 #include <obs-module.h>
-#include <obs-frontend-api.h>
 #include <graphics/graphics.h>
 #include <graphics/image-file.h>
 #include <graphics/vec4.h>
