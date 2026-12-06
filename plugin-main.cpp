@@ -30,7 +30,6 @@
 #include <cstring>
 #include <random>
 #include <string>
-#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -62,7 +61,6 @@ float nz(float t, float s)
 
 struct V3 { float x, y, z; };
 struct TexInfo { float w, h, k; };
-struct SceneFace { V3 p[4]; int key; };
 
 struct Spring {
 	float x = 0.f, v = 0.f;
@@ -89,22 +87,11 @@ const int kPoseCount = 14;
 const int kExprCount = 8;
 const int kViewCount = 5;
 const int kFxCount = 12;
-const int kBlockTexCount = 12;
 const int kArmorMatCount = 6;
-const int kSceneCount = 6;
 
 const char *const kArmorNames[kArmorMatCount] = {"None", "Chainmail", "Iron", "Gold", "Diamond", "Netherite"};
 const char *const kArmorFiles[kArmorMatCount] = {"", "chainmail", "iron", "gold", "diamond", "netherite"};
 const char *const kArmorKeys[4] = {"armor_helmet", "armor_chest", "armor_legs", "armor_boots"};
-const char *const kSceneNames[kSceneCount] = {"None", "Floating grass island", "Cozy room", "Nether", "The End island", "Cave"};
-const char *const kBlockFiles[kBlockTexCount] = {"grass_block_top", "grass_block_side", "dirt", "stone", "oak_planks",
-						 "netherrack", "end_stone", "cobblestone", "glowstone", "white_wool",
-						 "red_wool", "obsidian"};
-
-struct BlockType { int top, side, bottom; };
-const BlockType kBlockTypes[11] = {{0, 1, 2}, {2, 2, 2}, {3, 3, 3}, {4, 4, 4}, {5, 5, 5}, {6, 6, 6},
-				   {7, 7, 7}, {8, 8, 8}, {9, 9, 9}, {10, 10, 10}, {11, 11, 11}};
-enum { B_GRASS, B_DIRT, B_STONE, B_PLANKS, B_NETHER, B_END, B_COBBLE, B_GLOW, B_WHITE, B_RED, B_OBSIDIAN };
 
 const char *kDefaultMap = "........\n"
 			  "........\n"
@@ -247,14 +234,6 @@ struct Avatar {
 	gs_texture_t *armor_tex[4] = {nullptr, nullptr, nullptr, nullptr};
 	uint32_t armor_w[4] = {64, 64, 64, 64};
 	uint32_t armor_h[4] = {32, 32, 32, 32};
-
-	int scene = 0;
-	int scene_built = 0;
-	std::vector<SceneFace> scene_faces;
-	std::string block_dir;
-	gs_texture_t *block_textures[kBlockTexCount] = {};
-	bool block_file[kBlockTexCount] = {};
-	bool block_ready = false;
 
 	std::atomic<float> rms{0.f};
 	std::atomic<uint64_t> rms_time{0};
@@ -1150,65 +1129,6 @@ float block_hash(int x, int y, int id)
 	return (float)(h & 0xFFFF) / 65535.f;
 }
 
-gs_texture_t *make_block_texture(int id)
-{
-	static const float spec[kBlockTexCount][4] = {
-		{0.38f, 0.64f, 0.22f, 0.10f}, {0.38f, 0.64f, 0.22f, 0.10f}, {0.50f, 0.36f, 0.24f, 0.10f},
-		{0.50f, 0.50f, 0.50f, 0.08f}, {0.66f, 0.52f, 0.30f, 0.06f}, {0.44f, 0.18f, 0.18f, 0.10f},
-		{0.86f, 0.86f, 0.60f, 0.06f}, {0.46f, 0.46f, 0.46f, 0.14f}, {0.96f, 0.78f, 0.36f, 0.12f},
-		{0.92f, 0.92f, 0.92f, 0.03f}, {0.70f, 0.14f, 0.14f, 0.05f}, {0.08f, 0.05f, 0.14f, 0.05f}};
-	std::vector<uint8_t> px(16 * 16 * 4, 255);
-	for (int y = 0; y < 16; ++y) {
-		for (int x = 0; x < 16; ++x) {
-			float r = spec[id][0], g = spec[id][1], b = spec[id][2];
-			float v = 1.f + (block_hash(x, y, id) - 0.5f) * 2.f * spec[id][3];
-			if (id == 1 && y >= 3 && !(y == 3 && block_hash(x, 99, id) < 0.4f)) {
-				r = 0.50f; g = 0.36f; b = 0.24f;
-			}
-			if (id == 4 && (y % 4) == 3) v *= 0.8f;
-			if (id == 7) v *= 0.8f + 0.4f * block_hash(x / 4, y / 4, 50);
-			if (id == 11 && block_hash(x / 3, y / 3, 7) > 0.8f) v *= 1.8f;
-			uint8_t *o = &px[((size_t)y * 16 + x) * 4];
-			o[0] = (uint8_t)(std::clamp(r * v, 0.f, 1.f) * 255.f);
-			o[1] = (uint8_t)(std::clamp(g * v, 0.f, 1.f) * 255.f);
-			o[2] = (uint8_t)(std::clamp(b * v, 0.f, 1.f) * 255.f);
-		}
-	}
-	const uint8_t *data = px.data();
-	return gs_texture_create(16, 16, GS_RGBA, 1, &data, 0);
-}
-
-void clear_block_textures(Avatar *a)
-{
-	for (int i = 0; i < kBlockTexCount; ++i) {
-		if (a->block_textures[i]) gs_texture_destroy(a->block_textures[i]);
-		a->block_textures[i] = nullptr;
-		a->block_file[i] = false;
-	}
-	a->block_ready = false;
-}
-
-void load_block_textures(Avatar *a, const std::string &directory)
-{
-	clear_block_textures(a);
-	a->block_dir = directory;
-	for (int i = 0; i < kBlockTexCount; ++i) {
-		if (!directory.empty()) {
-			std::string path = directory;
-			if (path.back() != '/' && path.back() != '\\') path += '/';
-			path += std::string(kBlockFiles[i]) + ".png";
-			gs_texture_t *tex = gs_texture_create_from_file(path.c_str());
-			if (tex) {
-				a->block_textures[i] = tex;
-				a->block_file[i] = true;
-				continue;
-			}
-		}
-		a->block_textures[i] = make_block_texture(i);
-	}
-	a->block_ready = true;
-}
-
 gs_texture_t *make_armor_fallback(int slot, int mat)
 {
 	static const float col[kArmorMatCount][3] = {{0.f, 0.f, 0.f}, {0.62f, 0.62f, 0.68f}, {0.85f, 0.86f, 0.88f},
@@ -1281,151 +1201,6 @@ void load_armor(Avatar *a)
 			a->armor_h[slot] = 32;
 		}
 		a->armor_tex[slot] = tex;
-	}
-}
-
-void build_scene(Avatar *a)
-{
-	a->scene_built = a->scene;
-	a->scene_faces.clear();
-	std::unordered_map<int, int> g;
-	auto enc = [](int x, int y, int z) { return ((x + 32) << 16) | ((y + 32) << 8) | (z + 32); };
-	auto put = [&](int x, int y, int z, int type) { g[enc(x, y, z)] = type; };
-	auto fill = [&](int x0, int x1, int y0, int y1, int z0, int z1, int type) {
-		for (int x = x0; x <= x1; ++x)
-			for (int y = y0; y <= y1; ++y)
-				for (int z = z0; z <= z1; ++z) put(x, y, z, type);
-	};
-
-	switch (a->scene) {
-	case 1:
-		fill(-3, 3, 0, 0, -3, 3, B_GRASS);
-		fill(-3, 3, -1, -1, -3, 3, B_DIRT);
-		fill(-2, 2, -2, -2, -2, 2, B_DIRT);
-		fill(-1, 1, -3, -3, -1, 1, B_STONE);
-		put(0, -4, 0, B_STONE);
-		put(-3, 1, -3, B_GRASS);
-		put(-2, 1, -3, B_GRASS);
-		put(-3, 1, -2, B_GRASS);
-		put(-3, 2, -3, B_GRASS);
-		break;
-	case 2:
-		fill(-3, 2, 0, 0, -3, 2, B_PLANKS);
-		fill(-1, 1, 0, 0, -1, 1, B_RED);
-		fill(-3, 2, 1, 3, -3, -3, B_WHITE);
-		fill(-3, -3, 1, 3, -2, 2, B_WHITE);
-		fill(-3, 2, 4, 4, -3, -3, B_PLANKS);
-		fill(-3, -3, 4, 4, -2, 2, B_PLANKS);
-		put(0, 3, -3, B_GLOW);
-		put(-3, 3, 0, B_GLOW);
-		g.erase(enc(1, 2, -3));
-		g.erase(enc(2, 2, -3));
-		break;
-	case 3:
-		fill(-3, 3, -1, 0, -3, 3, B_NETHER);
-		fill(-3, 3, 1, 2, -3, -3, B_NETHER);
-		put(-3, 3, -3, B_NETHER);
-		put(3, 3, -3, B_NETHER);
-		fill(-3, -3, 1, 1, -2, 0, B_NETHER);
-		put(-1, 2, -3, B_GLOW);
-		put(2, 2, -3, B_GLOW);
-		put(3, 1, 2, B_OBSIDIAN);
-		put(3, 2, 2, B_OBSIDIAN);
-		break;
-	case 4:
-		for (int x = -3; x <= 3; ++x) {
-			for (int z = -3; z <= 3; ++z) {
-				const int d = std::abs(x) + std::abs(z);
-				for (int y = 0; y >= -4; --y)
-					if (d <= 4 + y) put(x, y, z, B_END);
-			}
-		}
-		fill(3, 3, 1, 5, -1, -1, B_OBSIDIAN);
-		fill(-2, -2, 1, 3, -3, -3, B_OBSIDIAN);
-		fill(-3, -3, 1, 4, 1, 1, B_OBSIDIAN);
-		break;
-	case 5:
-		fill(-3, 3, 0, 0, -3, 3, B_STONE);
-		put(1, 0, 1, B_COBBLE);
-		put(-2, 0, 2, B_COBBLE);
-		put(2, 0, -2, B_COBBLE);
-		fill(-3, 3, 1, 4, -3, -3, B_STONE);
-		fill(-3, -3, 1, 3, -2, 3, B_STONE);
-		fill(3, 3, 1, 2, -2, 0, B_COBBLE);
-		put(-2, 2, -3, B_COBBLE);
-		put(2, 3, -3, B_COBBLE);
-		put(1, 3, -3, B_GLOW);
-		put(-3, 2, 1, B_GLOW);
-		break;
-	default:
-		break;
-	}
-
-	const float S = 16.f, H = 8.f;
-	for (const auto &kv : g) {
-		const int code = kv.first;
-		const int x = ((code >> 16) & 0xFF) - 32;
-		const int y = ((code >> 8) & 0xFF) - 32;
-		const int z = (code & 0xFF) - 32;
-		const BlockType &bt = kBlockTypes[kv.second];
-		const float cx = x * S, cy = y * S - H, cz = z * S;
-		const float x0 = cx - H, x1 = cx + H, y0 = cy - H, y1 = cy + H, z0 = cz - H, z1 = cz + H;
-		auto add = [&](V3 p0, V3 p1, V3 p2, V3 p3, int tex, int lv) {
-			SceneFace f;
-			f.p[0] = p0; f.p[1] = p1; f.p[2] = p2; f.p[3] = p3;
-			f.key = tex * 4 + lv;
-			a->scene_faces.push_back(f);
-		};
-		if (!g.count(enc(x, y + 1, z))) add({x0, y1, z0}, {x1, y1, z0}, {x1, y1, z1}, {x0, y1, z1}, bt.top, 0);
-		if (!g.count(enc(x, y - 1, z))) add({x0, y0, z0}, {x1, y0, z0}, {x1, y0, z1}, {x0, y0, z1}, bt.bottom, 3);
-		if (!g.count(enc(x, y, z + 1))) add({x0, y1, z1}, {x1, y1, z1}, {x1, y0, z1}, {x0, y0, z1}, bt.side, 1);
-		if (!g.count(enc(x, y, z - 1))) add({x1, y1, z0}, {x0, y1, z0}, {x0, y0, z0}, {x1, y0, z0}, bt.side, 1);
-		if (!g.count(enc(x + 1, y, z))) add({x1, y1, z1}, {x1, y1, z0}, {x1, y0, z0}, {x1, y0, z1}, bt.side, 2);
-		if (!g.count(enc(x - 1, y, z))) add({x0, y1, z0}, {x0, y1, z1}, {x0, y0, z1}, {x0, y0, z0}, bt.side, 2);
-	}
-}
-
-void scene_draw(Avatar *a, gs_effect_t *def_eff)
-{
-	if (a->scene_faces.empty() || !a->block_ready) return;
-	gs_effect_t *eff = a->fx_effect ? a->fx_effect : def_eff;
-	gs_eparam_t *img = gs_effect_get_param_by_name(eff, "image");
-	gs_eparam_t *tintp = a->fx_effect ? gs_effect_get_param_by_name(eff, "tint") : nullptr;
-	static const float shade[4] = {1.f, 0.8f, 0.6f, 0.5f};
-
-	for (int tex = 0; tex < kBlockTexCount; ++tex) {
-		gs_texture_t *tx = a->block_textures[tex];
-		if (!tx) continue;
-		for (int lv = 0; lv < 4; ++lv) {
-			const int key = tex * 4 + lv;
-			bool any = false;
-			for (const SceneFace &f : a->scene_faces)
-				if (f.key == key) { any = true; break; }
-			if (!any) continue;
-
-			while (gs_effect_loop(eff, "Draw")) {
-				gs_effect_set_texture(img, tx);
-				if (tintp) {
-					const float s = shade[lv];
-					vec4 tc;
-					if (tex == 0 && a->block_file[0]) vec4_set(&tc, s * 0.56f, s * 0.74f, s * 0.35f, 1.f);
-					else vec4_set(&tc, s, s, s, 1.f);
-					gs_effect_set_vec4(tintp, &tc);
-				} else {
-					gs_effect_set_next_sampler(img, a->sampler);
-				}
-				gs_effect_update_params(eff);
-				gs_render_start(true);
-				for (const SceneFace &f : a->scene_faces)
-					if (f.key == key) emit_quad(f.p[0], f.p[1], f.p[2], f.p[3], 0.f, 0.f, 1.f, 1.f);
-				gs_vertbuffer_t *vb = gs_render_save();
-				if (vb) {
-					gs_load_vertexbuffer(vb);
-					gs_draw(GS_TRIS, 0, 0);
-					gs_vertexbuffer_destroy(vb);
-				}
-			}
-		}
 	}
 }
 
@@ -1604,14 +1379,6 @@ void sa_update(void *data, obs_data_t *s)
 	a->fx_size = (float)obs_data_get_double(s, "fx_size");
 	a->fx_wind = (float)obs_data_get_double(s, "fx_wind");
 
-	std::string block_dir = obs_data_get_string(s, "block_dir");
-	if (block_dir != a->block_dir || !a->block_ready) {
-		obs_enter_graphics();
-		load_block_textures(a, block_dir);
-		obs_leave_graphics();
-	}
-	a->scene = (int)obs_data_get_int(s, "scene");
-
 	std::string armor_dir = obs_data_get_string(s, "armor_dir");
 	bool armor_changed = armor_dir != a->armor_dir;
 	for (int i = 0; i < 4; ++i) {
@@ -1698,8 +1465,6 @@ void sa_defaults(obs_data_t *s)
 	obs_data_set_default_string(s, "cape_path", "");
 	obs_data_set_default_bool(s, "cape_enabled", true);
 	obs_data_set_default_double(s, "cape_strength", 1.0);
-	obs_data_set_default_int(s, "scene", 0);
-	obs_data_set_default_string(s, "block_dir", "");
 	obs_data_set_default_string(s, "armor_dir", "");
 	for (int i = 0; i < 4; ++i) obs_data_set_default_int(s, kArmorKeys[i], 0);
 	obs_data_set_default_bool(s, "mc_sync", false);
@@ -1857,12 +1622,6 @@ obs_properties_t *sa_props(void *)
 	}
 	obs_properties_add_group(p, "armor_group", "Armor", OBS_GROUP_NORMAL, ag);
 
-	obs_properties_t *sg = obs_properties_create();
-	obs_property_t *sl = obs_properties_add_list(sg, "scene", "Scene", OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_INT);
-	for (int i = 0; i < kSceneCount; ++i) obs_property_list_add_int(sl, kSceneNames[i], i);
-	obs_properties_add_path(sg, "block_dir", "Minecraft block texture folder (optional)", OBS_PATH_DIRECTORY, nullptr, nullptr);
-	obs_properties_add_group(p, "scene_group", "3D scene", OBS_GROUP_NORMAL, sg);
-
 	obs_properties_add_float_slider(p, "sway", "Head sway and idle motion", 0.0, 3.0, 0.05);
 	obs_properties_add_float_slider(p, "bounce", "Talk reaction", 0.0, 3.0, 0.05);
 	return p;
@@ -1955,7 +1714,6 @@ void sa_destroy(void *data)
 	if (a->skin_texture) gs_texture_destroy(a->skin_texture);
 	if (a->cape_texture) gs_texture_destroy(a->cape_texture);
 	clear_fx_textures(a);
-	clear_block_textures(a);
 	for (int i = 0; i < 4; ++i)
 		if (a->armor_tex[i]) gs_texture_destroy(a->armor_tex[i]);
 	if (a->fx_effect) gs_effect_destroy(a->fx_effect);
@@ -2077,7 +1835,6 @@ void sa_tick(void *data, float dt)
 	a->cape_spring.step(cape_target, 18.f, 5.5f, dt);
 
 	fx_update(a, dt);
-	if (a->scene != a->scene_built) build_scene(a);
 }
 
 struct Box { float c0 = 99.f, r0 = 99.f, c1 = -99.f, r1 = -99.f; bool ok = false; };
@@ -2167,13 +1924,6 @@ void draw_scene(Avatar *a)
 	gs_effect_t *eff = obs_get_base_effect(OBS_EFFECT_DEFAULT);
 	gs_eparam_t *img_p = gs_effect_get_param_by_name(eff, "image");
 
-	if (a->scene > 0) {
-		gs_matrix_push();
-		gs_matrix_translate3f(a->position_x * view_half_width(a) / 100.f, a->position_y * view_half_height(a) / 100.f, 0.f);
-		gs_matrix_rotaa4f(0.f, 1.f, 0.f, a->yaw_eff * kPi / 180.f);
-		scene_draw(a, eff);
-		gs_matrix_pop();
-	}
 	gs_effect_set_texture(img_p, a->skin_texture);
 	gs_effect_set_next_sampler(img_p, a->sampler);
 
