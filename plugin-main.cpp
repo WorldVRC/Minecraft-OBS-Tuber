@@ -1474,7 +1474,7 @@ void sa_defaults(obs_data_t *s)
 	for (int i = 0; i < 4; ++i) obs_data_set_default_int(s, kArmorKeys[i], 0);
 	obs_data_set_default_bool(s, "mc_sync", false);
 	obs_data_set_default_string(s, "mc_username", "");
-	obs_data_set_default_double(s, "mc_refresh_min", 5.0);
+	obs_data_set_default_int(s, "mc_refresh_sec", 15);
 	obs_data_set_default_bool(s, "mc_cape", true);
 }
 
@@ -1636,7 +1636,7 @@ obs_properties_t *sa_props(void *)
 	obs_properties_t *mc = obs_properties_create();
 	obs_properties_add_bool(mc, "mc_sync", "Sync skin from a Minecraft (Java) account");
 	obs_properties_add_text(mc, "mc_username", "Username or UUID", OBS_TEXT_DEFAULT);
-	obs_properties_add_float_slider(mc, "mc_refresh_min", "Check for a new skin every (minutes)", 1.0, 60.0, 1.0);
+	obs_properties_add_int_slider(mc, "mc_refresh_sec", "Check for a new skin every (seconds)", 5, 300, 1);
 	obs_properties_add_bool(mc, "mc_cape", "Also sync the cape (clears the cape if the account has none)");
 	obs_properties_add_button(mc, "mc_refresh_now", "Check now", mc_refresh_clicked);
 	obs_properties_add_group(p, "mc_group", "Minecraft account sync", OBS_GROUP_NORMAL, mc);
@@ -2998,10 +2998,13 @@ struct McState {
 	QString uuid;
 	QString skin_url;
 	QString cape_url;
+	qint64 backoff_until = 0;
+	QString last_error;
 };
 
 struct McResult {
 	bool ok = false;
+	bool rate_limited = false;
 	bool changed = false;
 	bool slim = false;
 	QString error;
@@ -3092,6 +3095,7 @@ static McResult mc_fetch(const QString &user, QString uuid, const QString &old_s
 								QString::fromUtf8(QUrl::toPercentEncoding(user));
 			if (!mc_http_get(url, body, err, &code)) {
 				r.error = (code == 404 || code == 204) ? QStringLiteral("username not found") : err;
+				r.rate_limited = code == 429;
 				return r;
 			}
 			uuid = QJsonDocument::fromJson(body).object().value(QStringLiteral("id")).toString();
@@ -3103,8 +3107,12 @@ static McResult mc_fetch(const QString &user, QString uuid, const QString &old_s
 	}
 	r.uuid = uuid;
 
-	if (!mc_http_get(QStringLiteral("https://sessionserver.mojang.com/session/minecraft/profile/") + uuid, body, err)) {
+	long profile_code = 0;
+	if (!mc_http_get(QStringLiteral("https://sessionserver.mojang.com/session/minecraft/profile/") + uuid +
+						 QStringLiteral("?unsigned=true"),
+					 body, err, &profile_code)) {
 		r.error = err;
+		r.rate_limited = profile_code == 429;
 		return r;
 	}
 	const QJsonArray props = QJsonDocument::fromJson(body).object().value(QStringLiteral("properties")).toArray();
@@ -3164,7 +3172,7 @@ class McSync {
 public:
 	McSync() : m_alive(std::make_shared<bool>(true))
 	{
-		m_timer.setInterval(5000);
+		m_timer.setInterval(1000);
 		QObject::connect(&m_timer, &QTimer::timeout, [this]() { Tick(); });
 		m_timer.start();
 	}
@@ -3198,18 +3206,19 @@ private:
 		for (const QString &n : ctx.names) {
 			McState &st = m_state[n];
 			if (st.busy) continue;
+			if (!force && now < st.backoff_until) continue;
 			obs_source_t *src = obs_get_source_by_name(n.toUtf8().constData());
 			if (!src) continue;
 			obs_data_t *s = obs_source_get_settings(src);
 			const bool on = obs_data_get_bool(s, "mc_sync");
 			const QString user = QString::fromUtf8(obs_data_get_string(s, "mc_username")).trimmed();
-			const double mins = obs_data_get_double(s, "mc_refresh_min");
+			const double secs = obs_data_get_int(s, "mc_refresh_sec");
 			obs_data_release(s);
 			obs_source_release(src);
 			if (!on || user.isEmpty()) continue;
 
 			const bool changed = user != st.user;
-			const bool due = now - st.last >= (qint64)(std::max(1.0, mins) * 60.0);
+			const bool due = now - st.last >= (qint64)std::max(5.0, secs);
 			if (!force && !changed && !due) continue;
 			if (changed) {
 				st.user = user;
@@ -3238,10 +3247,15 @@ private:
 		st.busy = false;
 		if (st.user != user) return;
 		if (!r.ok) {
-			obs_log(LOG_WARNING, "skin avatar: Minecraft sync for '%s' failed: %s", name.toUtf8().constData(),
-					r.error.toUtf8().constData());
+			if (r.rate_limited) st.backoff_until = QDateTime::currentSecsSinceEpoch() + 60;
+			if (r.error != st.last_error) {
+				obs_log(LOG_WARNING, "skin avatar: Minecraft sync for '%s' failed: %s%s", name.toUtf8().constData(),
+						r.error.toUtf8().constData(), r.rate_limited ? " (backing off for 60s)" : "");
+				st.last_error = r.error;
+			}
 			return;
 		}
+		st.last_error.clear();
 		st.uuid = r.uuid;
 		if (!r.changed) return;
 		st.skin_url = r.skin_url;
