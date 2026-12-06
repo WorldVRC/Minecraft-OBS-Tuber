@@ -1488,9 +1488,6 @@ bool mc_refresh_clicked(obs_properties_t *, obs_property_t *, void *)
 	return false;
 }
 
-// Clears the skin path in the source settings and forces sa_update() to run,
-// which destroys the texture and resets the "loaded" state. Returning true
-// tells OBS to refresh the properties panel, so the path widget updates.
 bool remove_skin_clicked(obs_properties_t *, obs_property_t *, void *data)
 {
 	Avatar *a = static_cast<Avatar *>(data);
@@ -1505,7 +1502,6 @@ bool remove_skin_clicked(obs_properties_t *, obs_property_t *, void *data)
 	return true;
 }
 
-// Same idea for the cape.
 bool remove_cape_clicked(obs_properties_t *, obs_property_t *, void *data)
 {
 	Avatar *a = static_cast<Avatar *>(data);
@@ -2003,7 +1999,7 @@ void draw_scene(Avatar *a)
 		gs_matrix_pop();
 
 		head_in();
-		box(ov ? 32 : 0, 0, 8, 8, 8, 0, 4, 0, inf, false, ov != 0, 0, -1);
+		box(ov ? 32 : 0, 0, 8, 8, 8, 0, 4, 0, 0.f, false, ov != 0, 0, -1);
 		gs_matrix_pop();
 
 		gs_matrix_pop();
@@ -2065,7 +2061,6 @@ void draw_scene(Avatar *a)
 		cur_ti = &ti;
 	};
 
-	// Base skin (inner layer). Skip when nothing is loaded to avoid NaN UVs.
 	if (a->img_loaded) {
 		gs_effect_set_texture(img_p, a->skin_texture);
 		gs_effect_set_next_sampler(img_p, a->sampler);
@@ -2325,80 +2320,108 @@ void draw_scene(Avatar *a)
 			}
 			if (E == 4) {
 				vec4 red;
-				if ((int)(t * 4.f) % 2) vec4_set(&red, 208.f / 255.f, 32.f / 255.f, 40.f / 255.f, 1.f);
-				else vec4_set(&red, 180.f / 255.f, 20.f / 255.f, 30.f / 255.f, 1.f);
-				for (int i = 0; i < 3; i++) {
-					rect((float)(4 + i), (float)(1 + i), (float)(5 + i), (float)(2 + i), red);
-					rect((float)(4 - i), (float)(1 + i), (float)(5 - i), (float)(2 + i), red);
-					rect((float)(4 + i), (float)(3 - i), (float)(5 + i), (float)(4 - i), red);
-					rect((float)(4 - i), (float)(3 - i), (float)(5 - i), (float)(4 - i), red);
-				}
+				if ((int)(t * 4.f) % 2) vec4_set(&red, 208.f / 255.f, 32.f / 255.f, 32.f / 255.f, 1.f);
+				else vec4_set(&red, 1.f, 59.f / 255.f, 59.f / 255.f, 1.f);
+				static const char *pat[5] = {"XX.XX", "X...X", ".....", "X...X", "XX.XX"};
+				for (int y = 0; y < 5; y++)
+					for (int x = 0; x < 5; x++)
+						if (pat[y][x] == 'X')
+							rect(7.f + x, -3.f + y, 8.f + x, -2.f + y, red);
 			}
 			if (E == 5) {
-				vec4 dark;
-				vec4_set(&dark, 0.15f, 0.1f, 0.15f, 0.8f);
-				for (int c = 1; c < 7; c++)
-					rect((float)c, 0.f, (float)(c + 1), 1.f, dark);
-			}
-			if (E == 7) {
-				if (eb[1].ok) {
-					rect(eb[1].c0, eb[1].r0, eb[1].c1, eb[1].r1, tone);
-					float mid = (eb[1].r0 + eb[1].r1) * 0.5f;
-					rect(eb[1].c0 + 0.2f, mid - 0.15f, eb[1].c1 - 0.2f, mid + 0.15f, ecol);
+				vec4 gl, gd;
+				vec4_set(&gl, 43.f / 255.f, 27.f / 255.f, 78.f / 255.f, 1.f);
+				vec4_set(&gd, 59.f / 255.f, 42.f / 255.f, 102.f / 255.f, 1.f);
+				rect(-1.f, -1.f, 9.f, 0.f, gl);
+				rect(-1.f, 0.f, 9.f, 1.f, gl);
+				int tt2 = (int)(t * 2.f);
+				for (int c = 0; c < 8; c += 2) {
+					int len = 1 + ((c * 7 + tt2) % 3);
+					for (int i = 1; i <= len; i++)
+						rect((float)c, (float)i, (float)(c + 1), (float)(i + 1), gd);
 				}
 			}
 		}
 
-		gs_matrix_pop(); // head
-		gs_matrix_pop(); // upper body
-		gs_matrix_pop(); // root
+		gs_matrix_pop();
+		gs_matrix_pop();
+		gs_matrix_pop();
 	}
 
-	// Outer skin layer (voxel or flat extruded depending on skin_layers).
-	if (a->show_outer_layer && a->img_loaded) {
+	if (a->show_outer_layer) {
 		gs_effect_set_texture(img_p, a->skin_texture);
 		gs_effect_set_next_sampler(img_p, a->sampler);
-		while (gs_effect_loop(eff, "Draw"))
-			parts(1);
+		while (gs_effect_loop(eff, "Draw")) {
+			if (modern) {
+				parts(1);
+			} else {
+				// Legacy 64x32 skins only contain the hat/ head overlay.
+				root_in();
+				head_in();
+				box(32, 0, 8, 8, 8, 0, 4, 0, 0.5f, false, true, 0, -1);
+				gs_matrix_pop();
+				gs_matrix_pop();
+			}
+		}
 	}
 
-	// Armor sits on top of the outer layer.
-	for (int slot = 0; slot < 4; slot++)
-		armor_draw(slot);
-
-	// --- Cape (drawn after the body so the current draw order reads back-to-front) ---
+	/* Minecraft-style cape: a 10x16x1 cuboid with the standard 64x32
+	 * cape atlas.  The rear panel uses (1,1)-(11,17), the lining uses
+	 * (12,1)-(22,17), and the narrow strips wrap the four edges. */
 	if (a->cape_enabled && a->cape_texture) {
+		gs_matrix_push();
+		root_in();
+		upper_in();
+		// Pivot at the shoulder line.  The cape's inner face sits 0.35 units
+		// behind the torso, so even the full 1-unit thickness stays outside it.
+		gs_matrix_translate3f(0.f, 24.0f, -2.35f - (a->armor_tex[1] ? 0.9f : 0.f));
+		gs_matrix_rotaa4f(1.f, 0.f, 0.f, a->cape_spring.x);
 		gs_effect_set_texture(img_p, a->cape_texture);
 		gs_effect_set_next_sampler(img_p, a->sampler);
 		while (gs_effect_loop(eff, "Draw")) {
-			root_in();
-			upper_in();
-			gs_matrix_push();
-			gs_matrix_translate3f(0.f, 24.f, -2.05f);
-			gs_matrix_rotaa4f(1.f, 0.f, 0.f, a->cape_spring.x);
-
-			const float cw = 10.f;
-			const float ch = 16.f;
+			const float x0 = -5.0f, x1 = 5.0f;
+			const float y0 = -16.0f, y1 = 0.0f;
+			const float z0 = -1.0f, z1 = 0.0f;
+			auto uv = [](float px, float py) {
+				return std::pair<float, float>(px / 64.0f, py / 32.0f);
+			};
+			auto face = [&](V3 a0, V3 b0, V3 c0, V3 d0,
+					float u, float v, float w, float h) {
+				auto p0 = uv(u, v), p1 = uv(u + w, v + h);
+				emit_quad(a0, b0, c0, d0, p0.first, p0.second, p1.first, p1.second);
+			};
 			gs_render_start(true);
-			gs_texcoord(0.f, 0.f, 0); gs_vertex3f(-cw * 0.5f, 0.f, 0.f);
-			gs_texcoord(1.f, 0.f, 0); gs_vertex3f(cw * 0.5f, 0.f, 0.f);
-			gs_texcoord(1.f, 1.f, 0); gs_vertex3f(cw * 0.5f, -ch, 0.f);
-			gs_texcoord(0.f, 0.f, 0); gs_vertex3f(-cw * 0.5f, 0.f, 0.f);
-			gs_texcoord(1.f, 1.f, 0); gs_vertex3f(cw * 0.5f, -ch, 0.f);
-			gs_texcoord(0.f, 1.f, 0); gs_vertex3f(-cw * 0.5f, -ch, 0.f);
-			gs_vertbuffer_t *vb = gs_render_save();
-			if (vb) {
-				gs_load_vertexbuffer(vb);
+			// Outside/rear face, visible when looking at the character's back.
+			face({x0,y1,z0}, {x1,y1,z0}, {x1,y0,z0}, {x0,y0,z0}, 1.f, 1.f, 10.f, 16.f);
+			// Inside/lining face, visible if the cape swings around.
+			face({x1,y1,z1}, {x0,y1,z1}, {x0,y0,z1}, {x1,y0,z1}, 12.f, 1.f, 10.f, 16.f);
+			// Top and bottom hems.
+			face({x0,y1,z1}, {x1,y1,z1}, {x1,y1,z0}, {x0,y1,z0}, 1.f, 0.f, 10.f, 1.f);
+			face({x0,y0,z0}, {x1,y0,z0}, {x1,y0,z1}, {x0,y0,z1}, 11.f, 0.f, 10.f, 1.f);
+			// Left and right narrow edge strips.
+			face({x0,y1,z0}, {x0,y1,z1}, {x0,y0,z1}, {x0,y0,z0}, 0.f, 1.f, 1.f, 16.f);
+			face({x1,y1,z1}, {x1,y1,z0}, {x1,y0,z0}, {x1,y0,z1}, 11.f, 1.f, 1.f, 16.f);
+			gs_vertbuffer_t *cape_vb = gs_render_save();
+			if (cape_vb) {
+				gs_load_vertexbuffer(cape_vb);
 				gs_draw(GS_TRIS, 0, 0);
-				gs_vertexbuffer_destroy(vb);
+				gs_vertexbuffer_destroy(cape_vb);
 			}
-			gs_matrix_pop();
-			gs_matrix_pop();
-			gs_matrix_pop();
 		}
+		gs_matrix_pop();
+		gs_matrix_pop();
+		gs_matrix_pop();
 	}
 
-	fx_draw(a, eff);
+	for (int slot = 0; slot < 4; ++slot)
+		if (a->armor_tex[slot]) armor_draw(slot);
+
+	/* Particles live on a camera-facing plane through the avatar's centre. */
+	gs_matrix_push();
+	gs_matrix_translate3f(0.f, 16.f - 0.5f * P.drop, 0.f);
+	gs_matrix_rotaa4f(1.f, 0.f, 0.f, -a->cam_pitch * kPi / 180.f);
+	fx_draw(a, obs_get_base_effect(OBS_EFFECT_DEFAULT));
+	gs_matrix_pop();
 
 	gs_matrix_pop();
 	gs_projection_pop();
@@ -2406,77 +2429,842 @@ void draw_scene(Avatar *a)
 
 void sa_render(void *data, gs_effect_t *)
 {
-	draw_scene(static_cast<Avatar *>(data));
-}
+	Avatar *a = static_cast<Avatar *>(data);
+	if (!a->img_loaded || !a->skin_texture) return;
+	if (!a->render) a->render = gs_texrender_create(GS_RGBA, GS_Z24_S8);
 
-struct obs_source_info skin_avatar_info = {
-	.id = kSourceId,
-	.type = OBS_SOURCE_TYPE_INPUT,
-	.output_flags = OBS_SOURCE_VIDEO | OBS_SOURCE_CUSTOM_DRAW,
-	.get_name = sa_name,
-	.create = sa_create,
-	.destroy = sa_destroy,
-	.update = sa_update,
-	.get_defaults = sa_defaults,
-	.get_properties = sa_props,
-	.get_width = sa_width,
-	.get_height = sa_height,
-	.video_tick = sa_tick,
-	.video_render = sa_render,
-};
-
-/* ---------- cursor position timer ---------- */
-QTimer *g_cursor_timer = nullptr;
-
-void cursor_tick()
-{
-	QPoint pos = QCursor::pos();
-	QRect area;
-	int mode = g_cursor_mode.load();
-	if (mode == 1) {
-		// All monitors as one big screen.
-		area = QRect();
-		for (QScreen *s : QGuiApplication::screens()) {
-			if (!s) continue;
-			area = area.isNull() ? s->geometry() : area.united(s->geometry());
-		}
-	} else if (mode == 2) {
-		QScreen *s = QGuiApplication::primaryScreen();
-		if (s) area = s->geometry();
-	} else {
-		QScreen *s = QGuiApplication::screenAt(pos);
-		if (!s) s = QGuiApplication::primaryScreen();
-		if (s) area = s->geometry();
+	gs_texrender_reset(a->render);
+	if (gs_texrender_begin(a->render, a->width, a->height)) {
+		vec4 clear;
+		vec4_zero(&clear);
+		gs_clear(GS_CLEAR_COLOR | GS_CLEAR_DEPTH, &clear, 1.f, 0);
+		gs_enable_depth_test(true);
+		gs_depth_function(GS_LEQUAL);
+		gs_set_cull_mode(GS_NEITHER);
+		gs_blend_state_push();
+		gs_blend_function_separate(GS_BLEND_SRCALPHA, GS_BLEND_INVSRCALPHA, GS_BLEND_ONE, GS_BLEND_INVSRCALPHA);
+		draw_scene(a);
+		gs_blend_state_pop();
+		gs_enable_depth_test(false);
+		gs_texrender_end(a->render);
 	}
 
-	if (area.width() > 0 && area.height() > 0) {
-		float nx = ((float)pos.x() - (float)area.x()) / (float)area.width() * 2.f - 1.f;
-		float ny = ((float)pos.y() - (float)area.y()) / (float)area.height() * 2.f - 1.f;
-		g_cursor_x.store(std::clamp(nx, -1.f, 1.f));
-		// Screen y grows downward; flip it so "up on screen" also means "look up".
-		g_cursor_y.store(std::clamp(-ny, -1.f, 1.f));
-	}
+	gs_texture_t *tex = gs_texrender_get_texture(a->render);
+	if (!tex) return;
+	gs_effect_t *eff = obs_get_base_effect(OBS_EFFECT_DEFAULT);
+	gs_eparam_t *p = gs_effect_get_param_by_name(eff, "image");
+	gs_effect_set_texture(p, tex);
+	gs_blend_state_push();
+	gs_blend_function(GS_BLEND_ONE, GS_BLEND_INVSRCALPHA);
+	while (gs_effect_loop(eff, "Draw"))
+		gs_draw_sprite(tex, GS_FLIP_V, a->width, a->height);
+	gs_blend_state_pop();
 }
+
+obs_source_info g_info;
 
 } // namespace
 
+#include <QCheckBox>
+#include <QMouseEvent>
+#include <QPainter>
+#include <QScrollArea>
+#include <functional>
+#include <QCryptographicHash>
+#include <QDateTime>
+#include <QDir>
+#include <QFile>
+#include <QHash>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QNetworkAccessManager>
+#include <QNetworkReply>
+#include <QNetworkRequest>
+#include <QRegularExpression>
+#include <QStandardPaths>
+#include <QUrl>
+
+/* ===========================================================================
+ *  Dock panel  (Q_OBJECT — needs Qt's moc preprocessor)
+ * =========================================================================== */
+static const QColor kFaceColours[8] = {
+	QColor(255,  77, 154), QColor( 77, 154, 255), QColor(255, 204,  51), QColor(179, 136, 255),
+	QColor(  0, 229, 255), QColor( 51, 224, 122), QColor(255, 138,  31), QColor(127, 233, 255)
+};
+
+static const char *const kPartNames[8] = {"Right eye", "Left eye", "Right brow", "Left brow",
+					  "Mouth", "Wide mouth", "Right pupil", "Left pupil"};
+
+static const char *const kPartHelp[8] = {
+	"Right eye: closes when you blink. Paint every pixel of the eye on the left of the screen.",
+	"Left eye: closes when you blink. Paint every pixel of the eye on the right of the screen.",
+	"Right brow: lifts up one pixel when you get loud.",
+	"Left brow: lifts up one pixel when you get loud.",
+	"Mouth: these pixels fill in dark while you talk.",
+	"Wide mouth: extra pixels that only fill in when you talk loudly.",
+	"Right pupil: slides around inside the eye to look left, right, up and down. Paint it on top of the eye area.",
+	"Left pupil: slides around inside the eye to look left, right, up and down. Paint it on top of the eye area."
+};
+
+static const int kMirrorPart[9] = {0, 2, 1, 4, 3, 5, 6, 8, 7};
+
+class FaceGridWidget : public QWidget {
+public:
+	std::function<void(int, int, bool)> onPaint;
+
+	explicit FaceGridWidget(QWidget *parent = nullptr) : QWidget(parent)
+	{
+		setFixedSize(kCell * 8, kCell * 8);
+		for (int i = 0; i < 8; ++i) m_lines.append(QString(8, QLatin1Char('.')));
+		setCursor(Qt::CrossCursor);
+	}
+
+	void SetFace(const QImage &face) { m_face = face; update(); }
+	void SetMap(const QStringList &lines) { m_lines = lines; update(); }
+
+protected:
+	void paintEvent(QPaintEvent *) override
+	{
+		QPainter p(this);
+		QFont f = p.font();
+		f.setBold(true);
+		f.setPointSize(11);
+		p.setFont(f);
+		for (int r = 0; r < 8; ++r) {
+			for (int c = 0; c < 8; ++c) {
+				QRect rc(c * kCell, r * kCell, kCell, kCell);
+				p.fillRect(rc, m_face.isNull() ? QColor(70, 70, 70) : m_face.pixelColor(c, r));
+				QChar ch = (r < m_lines.size() && c < m_lines[r].size()) ? m_lines[r][c] : QChar('.');
+				int feat = ch.isDigit() ? ch.digitValue() : 0;
+				if (feat >= 1 && feat <= 8) {
+					QColor col = kFaceColours[feat - 1];
+					col.setAlpha(175);
+					p.fillRect(rc, col);
+					p.setPen(kFaceColours[feat - 1].lightness() > 128 ? Qt::black : Qt::white);
+					p.drawText(rc, Qt::AlignCenter, QString::number(feat));
+				}
+			}
+		}
+		p.setPen(QColor(0, 0, 0, 80));
+		for (int i = 0; i <= 8; ++i) {
+			p.drawLine(i * kCell, 0, i * kCell, kCell * 8);
+			p.drawLine(0, i * kCell, kCell * 8, i * kCell);
+		}
+	}
+
+	void mousePressEvent(QMouseEvent *e) override
+	{
+		m_lastR = m_lastC = -1;
+		Paint(e);
+	}
+	void mouseMoveEvent(QMouseEvent *e) override { Paint(e); }
+
+private:
+	static constexpr int kCell = 36;
+	QImage m_face;
+	QStringList m_lines;
+	int m_lastR = -1, m_lastC = -1;
+
+	void Paint(QMouseEvent *e)
+	{
+		if (!onPaint) return;
+		bool right = (e->buttons() & Qt::RightButton) != 0;
+		bool left = (e->buttons() & Qt::LeftButton) != 0;
+		if (!right && !left) return;
+		QPoint pt = e->position().toPoint();
+		int c = pt.x() / kCell, r = pt.y() / kCell;
+		if (pt.x() < 0 || pt.y() < 0 || r > 7 || c > 7) return;
+		if (r == m_lastR && c == m_lastC) return;
+		m_lastR = r;
+		m_lastC = c;
+		onPaint(r, c, right);
+	}
+};
+
+class SkinAvatarDock : public QWidget {
+	Q_OBJECT
+public:
+	explicit SkinAvatarDock(QWidget *parent = nullptr) : QWidget(parent)
+	{
+		BuildUi();
+		RefreshSourceList();
+	}
+	~SkinAvatarDock() override = default;
+
+private slots:
+	void RefreshSourceList()
+	{
+		m_loading = true;
+		m_sourceCombo->clear();
+		struct Ctx { QStringList names; } ctx;
+		obs_enum_sources([](void *p, obs_source_t *s) -> bool {
+			auto *c = static_cast<Ctx *>(p);
+			const char *id = obs_source_get_id(s);
+			if (id && std::strcmp(id, kSourceId) == 0) {
+				const char *n = obs_source_get_name(s);
+				if (n && *n) c->names.append(QString::fromUtf8(n));
+			}
+			return true;
+		}, &ctx);
+		for (const QString &n : ctx.names) m_sourceCombo->addItem(n);
+		int idx = m_sourceCombo->findText(m_currentSource);
+		if (idx >= 0) m_sourceCombo->setCurrentIndex(idx);
+		else if (m_sourceCombo->count() > 0) {
+			m_sourceCombo->setCurrentIndex(0);
+			m_currentSource = m_sourceCombo->itemText(0);
+		} else m_currentSource.clear();
+		m_loading = false;
+		LoadFromSource();
+	}
+
+	void OnSourceChanged(int) { if (m_loading) return; m_currentSource = m_sourceCombo->currentText(); LoadFromSource(); }
+	void OnResetFace() { m_lines = NormaliseMap(DefaultFaceMap()); WriteMap(); }
+	void OnClearFace() { m_lines = NormaliseMap(QString()); WriteMap(); }
+	void OnEyeColorClicked()   { PickColour(m_eyeColor,   "eye_color"); }
+	void OnBlinkColorClicked() { PickColour(m_blinkColor, "blink_color"); }
+	void OnMouthColorClicked() { PickColour(m_mouthColor, "mouth_color"); }
+	void OnPoseChanged(int i)  { if (!m_loading) ApplyInt("pose", i); }
+	void OnExpressionChanged(int i) { if (!m_loading) ApplyInt("expression", i); }
+	void OnFxChanged(int i)    { if (!m_loading) ApplyInt("fx_type", i); }
+
+private:
+	QString       m_currentSource;
+	QComboBox    *m_sourceCombo   = nullptr;
+	QPushButton  *m_refreshButton = nullptr;
+	FaceGridWidget *m_grid        = nullptr;
+	QPushButton  *m_partBtn[8]    = {};
+	QPushButton  *m_eraserBtn     = nullptr;
+	QLabel       *m_help          = nullptr;
+	QCheckBox    *m_useMap        = nullptr;
+	QCheckBox    *m_guides        = nullptr;
+	QCheckBox    *m_mirror        = nullptr;
+	QStringList   m_lines;
+	int           m_part          = 1;
+	QPushButton  *m_eyeColorBtn   = nullptr;
+	QPushButton  *m_blinkColorBtn = nullptr;
+	QPushButton  *m_mouthColorBtn = nullptr;
+	QColor        m_eyeColor   = QColor(0x18, 0x18, 0x18);
+	QColor        m_blinkColor = QColor(0x18, 0x18, 0x18);
+	QColor        m_mouthColor = QColor(0x10, 0x10, 0x28);
+	QComboBox    *m_poseCombo = nullptr;
+	QComboBox    *m_exprCombo = nullptr;
+	QComboBox    *m_fxCombo   = nullptr;
+	bool          m_loading   = false;
+
+	static QString DefaultFaceMap()
+	{
+		return QStringLiteral("........\n........\n........\n........\n"
+				      ".17..82.\n........\n..5555..\n...66...");
+	}
+
+	static QStringList NormaliseMap(const QString &raw)
+	{
+		QStringList lines = raw.split(QLatin1Char('\n'));
+		while (lines.size() < 8) lines.append(QString(8, QLatin1Char('.')));
+		for (int i = 0; i < 8; ++i) {
+			if (lines[i].size() < 8) lines[i] += QString(8 - lines[i].size(), QLatin1Char('.'));
+			else if (lines[i].size() > 8) lines[i] = lines[i].left(8);
+		}
+		return lines.mid(0, 8);
+	}
+
+	static uint32_t PackColour(const QColor &c)
+	{
+		return 0xFF000000u | (uint32_t(c.red())) | (uint32_t(c.green()) << 8) | (uint32_t(c.blue()) << 16);
+	}
+
+	void BuildUi()
+	{
+		auto *outer = new QVBoxLayout(this);
+		outer->setContentsMargins(0, 0, 0, 0);
+		auto *scroll = new QScrollArea(this);
+		scroll->setWidgetResizable(true);
+		scroll->setFrameShape(QFrame::NoFrame);
+		auto *content = new QWidget(scroll);
+		scroll->setWidget(content);
+		outer->addWidget(scroll);
+		auto *root = new QVBoxLayout(content);
+		root->setContentsMargins(8, 8, 8, 8);
+		root->setSpacing(8);
+
+		auto *srcRow = new QHBoxLayout();
+		srcRow->addWidget(new QLabel(tr("Avatar Source:"), this));
+		m_sourceCombo = new QComboBox(this);
+		m_sourceCombo->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+		srcRow->addWidget(m_sourceCombo);
+		m_refreshButton = new QPushButton(tr("\u27F3"), this);
+		m_refreshButton->setFixedWidth(28);
+		m_refreshButton->setToolTip(tr("Refresh the source list and reload the skin preview"));
+		srcRow->addWidget(m_refreshButton);
+		root->addLayout(srcRow);
+		connect(m_sourceCombo, QOverload<int>::of(&QComboBox::currentIndexChanged),
+			this, &SkinAvatarDock::OnSourceChanged);
+		connect(m_refreshButton, &QPushButton::clicked, this, &SkinAvatarDock::RefreshSourceList);
+
+		auto *faceGroup  = new QGroupBox(tr("Face editor"), this);
+		auto *faceLayout = new QVBoxLayout(faceGroup);
+
+		m_useMap = new QCheckBox(tr("Use this face map (simple eyes and mouth fill in anything it leaves empty)"), this);
+		faceLayout->addWidget(m_useMap);
+		connect(m_useMap, &QCheckBox::toggled, this, [this](bool on) {
+			if (!m_loading) ApplyInt("face_mode", on ? 1 : 0);
+		});
+
+		faceLayout->addWidget(new QLabel(tr("1. Pick a part"), this));
+		auto *partGrid = new QGridLayout();
+		partGrid->setSpacing(4);
+		for (int i = 0; i < 8; ++i) {
+			auto *btn = new QPushButton(QStringLiteral("%1   %2").arg(i + 1).arg(tr(kPartNames[i])), this);
+			btn->setCheckable(true);
+			btn->setCursor(Qt::PointingHandCursor);
+			partGrid->addWidget(btn, i / 2, i % 2);
+			m_partBtn[i] = btn;
+			connect(btn, &QPushButton::clicked, this, [this, i]() { SetPart(i + 1); });
+		}
+		m_eraserBtn = new QPushButton(tr("Eraser"), this);
+		m_eraserBtn->setCheckable(true);
+		partGrid->addWidget(m_eraserBtn, 4, 0, 1, 2);
+		connect(m_eraserBtn, &QPushButton::clicked, this, [this]() { SetPart(0); });
+		faceLayout->addLayout(partGrid);
+
+		m_help = new QLabel(this);
+		m_help->setWordWrap(true);
+		m_help->setStyleSheet(QStringLiteral("color:#9aa; font-size:11px;"));
+		faceLayout->addWidget(m_help);
+
+		faceLayout->addWidget(new QLabel(tr("2. Click or drag on the face to paint (right-click erases)"), this));
+		m_grid = new FaceGridWidget(this);
+		m_grid->onPaint = [this](int r, int c, bool erase) { PaintCell(r, c, erase); };
+		faceLayout->addWidget(m_grid, 0, Qt::AlignHCenter);
+
+		m_mirror = new QCheckBox(tr("Mirror to the other side of the face"), this);
+		m_mirror->setChecked(true);
+		faceLayout->addWidget(m_mirror);
+		m_guides = new QCheckBox(tr("Show the map on the avatar in OBS"), this);
+		faceLayout->addWidget(m_guides);
+		connect(m_guides, &QCheckBox::toggled, this, [this](bool on) {
+			if (!m_loading) ApplyBool("guides", on);
+		});
+
+		auto *toolRow = new QHBoxLayout();
+		auto *clearBtn = new QPushButton(tr("Clear all"), this);
+		auto *resetBtn = new QPushButton(tr("Reset to default"), this);
+		toolRow->addWidget(clearBtn);
+		toolRow->addWidget(resetBtn);
+		faceLayout->addLayout(toolRow);
+		connect(clearBtn, &QPushButton::clicked, this, &SkinAvatarDock::OnClearFace);
+		connect(resetBtn, &QPushButton::clicked, this, &SkinAvatarDock::OnResetFace);
+		root->addWidget(faceGroup);
+
+		auto *colGroup  = new QGroupBox(tr("Colors"), this);
+		auto *colLayout = new QHBoxLayout(colGroup);
+		m_eyeColorBtn   = new QPushButton(tr("Eye"), this);
+		m_blinkColorBtn = new QPushButton(tr("Blink"), this);
+		m_mouthColorBtn = new QPushButton(tr("Mouth"), this);
+		colLayout->addWidget(m_eyeColorBtn);
+		colLayout->addWidget(m_blinkColorBtn);
+		colLayout->addWidget(m_mouthColorBtn);
+		root->addWidget(colGroup);
+		connect(m_eyeColorBtn,   &QPushButton::clicked, this, &SkinAvatarDock::OnEyeColorClicked);
+		connect(m_blinkColorBtn, &QPushButton::clicked, this, &SkinAvatarDock::OnBlinkColorClicked);
+		connect(m_mouthColorBtn, &QPushButton::clicked, this, &SkinAvatarDock::OnMouthColorClicked);
+
+		auto *presetGroup = new QGroupBox(tr("Presets"), this);
+		auto *presetGrid  = new QGridLayout(presetGroup);
+		presetGrid->setColumnStretch(1, 1);
+		presetGrid->addWidget(new QLabel(tr("Pose:"), this), 0, 0);
+		m_poseCombo = new QComboBox(this);
+		m_poseCombo->addItems({tr("Standing"), tr("Sitting"), tr("Wave"), tr("Cheer"), tr("Shrug"),
+				       tr("Hands on hips"), tr("Arms crossed"), tr("Thinking"), tr("Dozing"),
+				       tr("Lean forward"), tr("Hop"), tr("Float"), tr("Walk"), tr("Run")});
+		presetGrid->addWidget(m_poseCombo, 0, 1);
+		presetGrid->addWidget(new QLabel(tr("Expression:"), this), 1, 0);
+		m_exprCombo = new QComboBox(this);
+		m_exprCombo->addItems({tr("None"), tr("Blush"), tr("Sweat drop"), tr("Tears"),
+				       tr("Anger mark"), tr("Gloom"), tr("Tired"), tr("Wink")});
+		presetGrid->addWidget(m_exprCombo, 1, 1);
+		presetGrid->addWidget(new QLabel(tr("Particles:"), this), 2, 0);
+		m_fxCombo = new QComboBox(this);
+		m_fxCombo->addItems({tr("None"), tr("Rain"), tr("Snow"), tr("Sakura petals"),
+				     tr("Autumn leaves"), tr("Embers"), tr("Fireflies"), tr("Bubbles"),
+				     tr("Confetti"), tr("Hearts"), tr("Sparkles"), tr("Enchanting glyphs")});
+		presetGrid->addWidget(m_fxCombo, 2, 1);
+		root->addWidget(presetGroup);
+		connect(m_poseCombo, QOverload<int>::of(&QComboBox::currentIndexChanged),
+			this, &SkinAvatarDock::OnPoseChanged);
+		connect(m_exprCombo, QOverload<int>::of(&QComboBox::currentIndexChanged),
+			this, &SkinAvatarDock::OnExpressionChanged);
+		connect(m_fxCombo,   QOverload<int>::of(&QComboBox::currentIndexChanged),
+			this, &SkinAvatarDock::OnFxChanged);
+
+		root->addStretch();
+		m_lines = NormaliseMap(DefaultFaceMap());
+		m_grid->SetMap(m_lines);
+		SetPart(1);
+		UpdateColorButtons();
+	}
+
+	void SetPart(int part)
+	{
+		m_part = part;
+		for (int i = 0; i < 8; ++i) {
+			const QColor &col = kFaceColours[i];
+			bool on = (part == i + 1);
+			QString fg = col.lightness() > 128 ? QStringLiteral("#000") : QStringLiteral("#fff");
+			m_partBtn[i]->setChecked(on);
+			m_partBtn[i]->setStyleSheet(on
+				? QStringLiteral("QPushButton { background:%1; color:%2; border:3px solid #ffffff; padding:4px; font-weight:bold; }")
+					.arg(col.name(), fg)
+				: QStringLiteral("QPushButton { background:%1; color:#ffffff; border:1px solid %2; padding:4px; }")
+					.arg(col.darker(210).name(), col.name()));
+		}
+		m_eraserBtn->setChecked(part == 0);
+		m_help->setText(part >= 1 && part <= 8 ? tr(kPartHelp[part - 1]) : tr("Eraser: clears the pixels you drag over."));
+	}
+
+	void PaintCell(int r, int c, bool erase)
+	{
+		if (m_currentSource.isEmpty()) return;
+		int f = erase ? 0 : m_part;
+		auto set = [this](int rr, int cc, int ff) {
+			m_lines[rr][cc] = ff == 0 ? QChar(QLatin1Char('.')) : QChar(QChar::fromLatin1('0' + ff));
+		};
+		set(r, c, f);
+		if (m_mirror->isChecked() && c != 7 - c) set(r, 7 - c, f ? kMirrorPart[f] : 0);
+		WriteMap();
+	}
+
+	void WriteMap()
+	{
+		m_grid->SetMap(m_lines);
+		ApplyString("face_map", m_lines.join(QLatin1Char('\n')));
+		if (!m_useMap->isChecked()) {
+			m_loading = true;
+			m_useMap->setChecked(true);
+			m_loading = false;
+			ApplyInt("face_mode", 1);
+		}
+	}
+
+	void LoadFromSource()
+	{
+		m_eyeColor   = QColor(0x18, 0x18, 0x18);
+		m_blinkColor = QColor(0x18, 0x18, 0x18);
+		m_mouthColor = QColor(0x10, 0x10, 0x28);
+		QString map = DefaultFaceMap();
+		QString skinPath;
+		bool useMap = false, guides = false;
+		if (!m_currentSource.isEmpty()) {
+			obs_source_t *src = obs_get_source_by_name(m_currentSource.toUtf8().constData());
+			if (src) {
+				obs_data_t *s = obs_source_get_settings(src);
+				if (s) {
+					uint32_t ec = (uint32_t)obs_data_get_int(s, "eye_color");
+					uint32_t bc = (uint32_t)obs_data_get_int(s, "blink_color");
+					uint32_t mc = (uint32_t)obs_data_get_int(s, "mouth_color");
+					m_eyeColor   = QColor(ec & 0xFF, (ec >> 8) & 0xFF, (ec >> 16) & 0xFF);
+					m_blinkColor = QColor(bc & 0xFF, (bc >> 8) & 0xFF, (bc >> 16) & 0xFF);
+					m_mouthColor = QColor(mc & 0xFF, (mc >> 8) & 0xFF, (mc >> 16) & 0xFF);
+					const char *fm = obs_data_get_string(s, "face_map");
+					if (fm && *fm) map = QString::fromUtf8(fm);
+					const char *sp = obs_data_get_string(s, "skin_path");
+					if (sp) skinPath = QString::fromUtf8(sp);
+					useMap = obs_data_get_int(s, "face_mode") == 1;
+					guides = obs_data_get_bool(s, "guides");
+					m_loading = true;
+					m_poseCombo->setCurrentIndex((int)obs_data_get_int(s, "pose"));
+					m_exprCombo->setCurrentIndex((int)obs_data_get_int(s, "expression"));
+					m_fxCombo->setCurrentIndex((int)obs_data_get_int(s, "fx_type"));
+					m_loading = false;
+					obs_data_release(s);
+				}
+				obs_source_release(src);
+			}
+		}
+		m_loading = true;
+		m_useMap->setChecked(useMap);
+		m_guides->setChecked(guides);
+		m_loading = false;
+
+		m_lines = NormaliseMap(map);
+		m_grid->SetMap(m_lines);
+
+		QImage face;
+		QImage skin(skinPath);
+		if (!skin.isNull() && skin.width() >= 64) {
+			face = QImage(8, 8, QImage::Format_ARGB32);
+			float k = skin.width() / 64.f;
+			for (int r = 0; r < 8; ++r)
+				for (int c = 0; c < 8; ++c)
+					face.setPixelColor(c, r, skin.pixelColor((int)((8.5f + c) * k), (int)((8.5f + r) * k)));
+		}
+		m_grid->SetFace(face);
+		UpdateColorButtons();
+	}
+
+	void ApplyInt(const char *key, int value)
+	{
+		if (m_currentSource.isEmpty() || m_loading) return;
+		obs_source_t *src = obs_get_source_by_name(m_currentSource.toUtf8().constData());
+		if (!src) return;
+		obs_data_t *s = obs_source_get_settings(src);
+		if (s) { obs_data_set_int(s, key, (long long)value); obs_source_update(src, s); obs_data_release(s); }
+		obs_source_release(src);
+	}
+
+	void ApplyBool(const char *key, bool value)
+	{
+		if (m_currentSource.isEmpty() || m_loading) return;
+		obs_source_t *src = obs_get_source_by_name(m_currentSource.toUtf8().constData());
+		if (!src) return;
+		obs_data_t *s = obs_source_get_settings(src);
+		if (s) { obs_data_set_bool(s, key, value); obs_source_update(src, s); obs_data_release(s); }
+		obs_source_release(src);
+	}
+
+	void ApplyString(const char *key, const QString &value)
+	{
+		if (m_currentSource.isEmpty() || m_loading) return;
+		obs_source_t *src = obs_get_source_by_name(m_currentSource.toUtf8().constData());
+		if (!src) return;
+		obs_data_t *s = obs_source_get_settings(src);
+		if (s) {
+			obs_data_set_string(s, key, value.toUtf8().constData());
+			obs_source_update(src, s);
+			obs_data_release(s);
+		}
+		obs_source_release(src);
+	}
+
+	void UpdateColorButtons()
+	{
+		auto style = [](QPushButton *b, const QColor &col) {
+			QString fg = (col.lightness() > 128) ? QStringLiteral("#000") : QStringLiteral("#fff");
+			b->setStyleSheet(QStringLiteral(
+				"QPushButton { background:%1; color:%2; border:1px solid #555; }")
+				.arg(col.name(), fg));
+		};
+		style(m_eyeColorBtn, m_eyeColor);
+		style(m_blinkColorBtn, m_blinkColor);
+		style(m_mouthColorBtn, m_mouthColor);
+	}
+
+	void PickColour(QColor &target, const char *key)
+	{
+		QColor c = QColorDialog::getColor(target, this, tr("Choose color"));
+		if (!c.isValid()) return;
+		target = c;
+		ApplyInt(key, (int)PackColour(c));
+		UpdateColorButtons();
+	}
+};
+
+/* ===========================================================================
+ *  Cursor tracking (runs on the Qt UI thread; the render thread only reads the result)
+ * =========================================================================== */
+static QTimer *g_cursor_timer = nullptr;
+
+static void start_cursor_tracker()
+{
+	QCoreApplication *app = QCoreApplication::instance();
+	if (!app || g_cursor_timer) return;
+	g_cursor_timer = new QTimer(app);
+	g_cursor_timer->setInterval(16);
+	QObject::connect(g_cursor_timer, &QTimer::timeout, []() {
+		const QPoint pos = QCursor::pos();
+		QRect g;
+		const int mode = g_cursor_mode.load();
+		QScreen *primary = QGuiApplication::primaryScreen();
+		if (mode == 1) {
+			if (primary) g = primary->virtualGeometry();
+		} else if (mode == 2) {
+			if (primary) g = primary->geometry();
+		} else {
+			QScreen *scr = QGuiApplication::screenAt(pos);
+			if (!scr) scr = primary;
+			if (scr) g = scr->geometry();
+		}
+		if (g.width() <= 0 || g.height() <= 0) return;
+		const float cx = (float)g.x() + (float)g.width() * 0.5f;
+		const float cy = (float)g.y() + (float)g.height() * 0.5f;
+		const float nx = ((float)pos.x() - cx) / ((float)g.width() * 0.5f);
+		const float ny = ((float)pos.y() - cy) / ((float)g.height() * 0.5f);
+		g_cursor_x.store(std::clamp(nx, -1.f, 1.f));
+		g_cursor_y.store(std::clamp(ny, -1.f, 1.f));
+	});
+	g_cursor_timer->start();
+}
+
+/* ===========================================================================
+ *  Minecraft account sync (runs on the Qt UI thread)
+ * =========================================================================== */
+struct McState {
+	qint64 last = 0;
+	bool busy = false;
+	QString user;
+	QString uuid;
+	QString skin_url;
+	QString cape_url;
+};
+
+class McSync {
+public:
+	McSync()
+	{
+		m_net.setRedirectPolicy(QNetworkRequest::NoLessSafeRedirectPolicy);
+		m_timer.setInterval(5000);
+		QObject::connect(&m_timer, &QTimer::timeout, [this]() { Tick(); });
+		m_timer.start();
+	}
+
+	~McSync() { m_timer.stop(); }
+
+private:
+	QNetworkAccessManager m_net;
+	QTimer m_timer;
+	QHash<QString, McState> m_state;
+
+	static QString ToHttps(QString u)
+	{
+		if (u.startsWith(QStringLiteral("http://"))) u.replace(0, 4, QStringLiteral("https"));
+		return u;
+	}
+
+	static QString CacheDir()
+	{
+		const QString d = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation) +
+						  QStringLiteral("/skin_avatar");
+		QDir().mkpath(d);
+		return d;
+	}
+
+	static QString SaveTexture(const QString &url, const QByteArray &png)
+	{
+		const QString file = CacheDir() + QLatin1Char('/') +
+							 QString::fromLatin1(QCryptographicHash::hash(url.toUtf8(), QCryptographicHash::Sha1).toHex()) +
+							 QStringLiteral(".png");
+		QFile f(file);
+		if (!f.open(QIODevice::WriteOnly)) return QString();
+		f.write(png);
+		f.close();
+		return file;
+	}
+
+	void Fail(const QString &name, const QString &msg)
+	{
+		m_state[name].busy = false;
+		obs_log(LOG_WARNING, "skin avatar: Minecraft sync for '%s' failed: %s", name.toUtf8().constData(),
+				msg.toUtf8().constData());
+	}
+
+	void Get(const QUrl &url, const QString &name, std::function<void(const QByteArray &)> done)
+	{
+		QNetworkRequest req(url);
+		req.setRawHeader("User-Agent", "skin-avatar-obs-plugin");
+		req.setTransferTimeout(15000);
+		QNetworkReply *r = m_net.get(req);
+		QObject::connect(r, &QNetworkReply::finished, [this, r, name, done]() {
+			const QByteArray body = r->readAll();
+			const bool ok = r->error() == QNetworkReply::NoError;
+			const QString err = r->errorString();
+			r->deleteLater();
+			if (!ok) {
+				Fail(name, err);
+				return;
+			}
+			done(body);
+		});
+	}
+
+	void Tick()
+	{
+		struct Ctx { QStringList names; } ctx;
+		obs_enum_sources([](void *p, obs_source_t *s) -> bool {
+			auto *c = static_cast<Ctx *>(p);
+			const char *id = obs_source_get_id(s);
+			if (id && std::strcmp(id, kSourceId) == 0) {
+				const char *n = obs_source_get_name(s);
+				if (n && *n) c->names.append(QString::fromUtf8(n));
+			}
+			return true;
+		}, &ctx);
+
+		const bool force = g_mc_force.exchange(false);
+		const qint64 now = QDateTime::currentSecsSinceEpoch();
+		for (const QString &n : ctx.names) {
+			McState &st = m_state[n];
+			if (st.busy) continue;
+			obs_source_t *src = obs_get_source_by_name(n.toUtf8().constData());
+			if (!src) continue;
+			obs_data_t *s = obs_source_get_settings(src);
+			const bool on = obs_data_get_bool(s, "mc_sync");
+			const QString user = QString::fromUtf8(obs_data_get_string(s, "mc_username")).trimmed();
+			const double mins = obs_data_get_double(s, "mc_refresh_min");
+			obs_data_release(s);
+			obs_source_release(src);
+			if (!on || user.isEmpty()) continue;
+
+			const bool changed = user != st.user;
+			const bool due = now - st.last >= (qint64)(std::max(1.0, mins) * 60.0);
+			if (!force && !changed && !due) continue;
+			if (changed) {
+				st.user = user;
+				st.uuid.clear();
+				st.skin_url.clear();
+				st.cape_url.clear();
+			}
+			st.busy = true;
+			st.last = now;
+			Begin(n);
+		}
+	}
+
+	void Begin(const QString &name)
+	{
+		McState &st = m_state[name];
+		QString clean = st.user;
+		clean.remove(QLatin1Char('-'));
+		static const QRegularExpression kHex(QStringLiteral("^[0-9a-fA-F]{32}$"));
+		if (kHex.match(clean).hasMatch()) {
+			st.uuid = clean.toLower();
+			FetchProfile(name);
+			return;
+		}
+		if (!st.uuid.isEmpty()) {
+			FetchProfile(name);
+			return;
+		}
+		const QUrl url(QStringLiteral("https://api.mojang.com/users/profiles/minecraft/") +
+					   QString::fromUtf8(QUrl::toPercentEncoding(st.user)));
+		Get(url, name, [this, name](const QByteArray &body) {
+			const QString id = QJsonDocument::fromJson(body).object().value(QStringLiteral("id")).toString();
+			if (id.isEmpty()) {
+				Fail(name, QStringLiteral("username not found"));
+				return;
+			}
+			m_state[name].uuid = id;
+			FetchProfile(name);
+		});
+	}
+
+	void FetchProfile(const QString &name)
+	{
+		const QUrl url(QStringLiteral("https://sessionserver.mojang.com/session/minecraft/profile/") + m_state[name].uuid);
+		Get(url, name, [this, name](const QByteArray &body) {
+			const QJsonArray props = QJsonDocument::fromJson(body).object().value(QStringLiteral("properties")).toArray();
+			QByteArray raw;
+			for (const QJsonValue &v : props) {
+				const QJsonObject p = v.toObject();
+				if (p.value(QStringLiteral("name")).toString() == QStringLiteral("textures"))
+					raw = QByteArray::fromBase64(p.value(QStringLiteral("value")).toString().toUtf8());
+			}
+			const QJsonObject tex = QJsonDocument::fromJson(raw).object().value(QStringLiteral("textures")).toObject();
+			const QJsonObject skin = tex.value(QStringLiteral("SKIN")).toObject();
+			const QString skinUrl = skin.value(QStringLiteral("url")).toString();
+			const QString capeUrl = tex.value(QStringLiteral("CAPE")).toObject().value(QStringLiteral("url")).toString();
+			const bool slim = skin.value(QStringLiteral("metadata")).toObject().value(QStringLiteral("model")).toString() ==
+							  QStringLiteral("slim");
+			if (skinUrl.isEmpty()) {
+				Fail(name, QStringLiteral("this account has no custom skin"));
+				return;
+			}
+			McState &st = m_state[name];
+			if (skinUrl == st.skin_url && capeUrl == st.cape_url) {
+				st.busy = false;
+				return;
+			}
+			Get(QUrl(ToHttps(skinUrl)), name, [this, name, skinUrl, capeUrl, slim](const QByteArray &png) {
+				QImage img;
+				if (!img.loadFromData(png)) {
+					Fail(name, QStringLiteral("skin download was not a valid image"));
+					return;
+				}
+				const QString skinFile = SaveTexture(skinUrl, png);
+				if (skinFile.isEmpty()) {
+					Fail(name, QStringLiteral("could not write the skin file"));
+					return;
+				}
+				if (capeUrl.isEmpty()) {
+					Finish(name, skinUrl, capeUrl, skinFile, QString(), slim);
+					return;
+				}
+				Get(QUrl(ToHttps(capeUrl)), name, [this, name, skinUrl, capeUrl, skinFile, slim](const QByteArray &cape) {
+					QString capeFile;
+					QImage c;
+					if (c.loadFromData(cape)) capeFile = SaveTexture(capeUrl, cape);
+					Finish(name, skinUrl, capeUrl, skinFile, capeFile, slim);
+				});
+			});
+		});
+	}
+
+	void Finish(const QString &name, const QString &skinUrl, const QString &capeUrl, const QString &skinFile,
+				const QString &capeFile, bool slim)
+	{
+		McState &st = m_state[name];
+		st.skin_url = skinUrl;
+		st.cape_url = capeUrl;
+		st.busy = false;
+		obs_source_t *src = obs_get_source_by_name(name.toUtf8().constData());
+		if (!src) return;
+		obs_data_t *s = obs_source_get_settings(src);
+		obs_data_set_string(s, "skin_path", skinFile.toUtf8().constData());
+		obs_data_set_int(s, "arm_mode", slim ? 2 : 1);
+		if (obs_data_get_bool(s, "mc_cape")) obs_data_set_string(s, "cape_path", capeFile.toUtf8().constData());
+		obs_source_update(src, s);
+		obs_data_release(s);
+		obs_source_release(src);
+		obs_log(LOG_INFO, "skin avatar: updated skin for '%s' from Minecraft account", name.toUtf8().constData());
+	}
+};
+
+static McSync *g_mc = nullptr;
+
+/* ===========================================================================
+ *  Module entry
+ * =========================================================================== */
 bool obs_module_load(void)
 {
-	obs_register_source(&skin_avatar_info);
+	std::memset(&g_info, 0, sizeof(g_info));
+	g_info.id = kSourceId;
+	g_info.type = OBS_SOURCE_TYPE_INPUT;
+	g_info.output_flags = OBS_SOURCE_VIDEO | OBS_SOURCE_CUSTOM_DRAW;
+	g_info.get_name = sa_name;
+	g_info.create = sa_create;
+	g_info.destroy = sa_destroy;
+	g_info.update = sa_update;
+	g_info.get_defaults = sa_defaults;
+	g_info.get_properties = sa_props;
+	g_info.get_width = sa_width;
+	g_info.get_height = sa_height;
+	g_info.video_tick = sa_tick;
+	g_info.video_render = sa_render;
+	g_info.icon_type = OBS_ICON_TYPE_IMAGE;
+	obs_register_source(&g_info);
 
-	g_cursor_timer = new QTimer();
-	g_cursor_timer->setInterval(16);
-	QObject::connect(g_cursor_timer, &QTimer::timeout, []() { cursor_tick(); });
-	g_cursor_timer->start();
+	start_cursor_tracker();
+	g_mc = new McSync();
 
+	auto *dock = new SkinAvatarDock();
+	if (!obs_frontend_add_dock_by_id("skin_avatar_dock", "Skin Avatar", dock)) {
+		obs_log(LOG_WARNING, "skin avatar: failed to register dock panel");
+		delete dock;
+	}
+
+	obs_log(LOG_INFO, "skin avatar plugin loaded (version %s)", PLUGIN_VERSION);
 	return true;
 }
 
 void obs_module_unload(void)
 {
+	delete g_mc;
+	g_mc = nullptr;
 	if (g_cursor_timer) {
 		g_cursor_timer->stop();
-		delete g_cursor_timer;
 		g_cursor_timer = nullptr;
 	}
+	obs_frontend_remove_dock("skin_avatar_dock");
 }
+
+#include "plugin-main.moc"
