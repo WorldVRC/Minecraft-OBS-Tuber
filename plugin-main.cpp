@@ -5,6 +5,7 @@
 #include <graphics/vec4.h>
 #include <util/platform.h>
 #include <plugin-support.h>
+#include <curl/curl.h>
 
 #include <QColor>
 #include <QColorDialog>
@@ -305,6 +306,12 @@ void attach_audio(Avatar *a)
 }
 
 /* ---------- skin ---------- */
+static size_t curl_to_string(...) { ... }
+static size_t curl_to_file(...) { ... }
+static std::string http_get(...) { ... }
+static bool http_download(...) { ... }
+static std::string b64_decode(...) { ... }
+
 void load_skin(Avatar *a)
 {
 	obs_enter_graphics();
@@ -3021,7 +3028,6 @@ class McSync {
 public:
 	McSync()
 	{
-		m_net.setRedirectPolicy(QNetworkRequest::NoLessSafeRedirectPolicy);
 		m_timer.setInterval(5000);
 		QObject::connect(&m_timer, &QTimer::timeout, [this]() { Tick(); });
 		m_timer.start();
@@ -3030,7 +3036,6 @@ public:
 	~McSync() { m_timer.stop(); }
 
 private:
-	QNetworkAccessManager m_net;
 	QTimer m_timer;
 	QHash<QString, McState> m_state;
 
@@ -3060,30 +3065,55 @@ private:
 		return file;
 	}
 
+	// libcurl write callback: append bytes to a std::string.
+	static size_t CurlToString(void *p, size_t s, size_t n, void *u)
+	{
+		auto *out = static_cast<std::string *>(u);
+		out->append(static_cast<char *>(p), s * n);
+		return s * n;
+	}
+
+	// Synchronous HTTP GET via libcurl. Returns true and fills 'out' on success.
+	// On failure returns false and sets 'err' to a short human-readable message.
+	static bool HttpGet(const QString &url, QByteArray &out, QString &err)
+	{
+		CURL *c = curl_easy_init();
+		if (!c) { err = QStringLiteral("curl init failed"); return false; }
+
+		std::string body;
+		const QByteArray url_bytes = url.toUtf8();
+		curl_easy_setopt(c, CURLOPT_URL, url_bytes.constData());
+		curl_easy_setopt(c, CURLOPT_WRITEFUNCTION, CurlToString);
+		curl_easy_setopt(c, CURLOPT_WRITEDATA, &body);
+		curl_easy_setopt(c, CURLOPT_FOLLOWLOCATION, 1L);
+		curl_easy_setopt(c, CURLOPT_USERAGENT, "skin-avatar-obs-plugin");
+		curl_easy_setopt(c, CURLOPT_TIMEOUT, 15L);
+
+		CURLcode r = curl_easy_perform(c);
+		if (r != CURLE_OK) {
+			err = QString::fromUtf8(curl_easy_strerror(r));
+			curl_easy_cleanup(c);
+			return false;
+		}
+
+		long http_code = 0;
+		curl_easy_getinfo(c, CURLINFO_RESPONSE_CODE, &http_code);
+		curl_easy_cleanup(c);
+
+		if (http_code < 200 || http_code >= 300) {
+			err = QStringLiteral("HTTP %1").arg(http_code);
+			return false;
+		}
+
+		out = QByteArray(body.data(), (int)body.size());
+		return true;
+	}
+
 	void Fail(const QString &name, const QString &msg)
 	{
 		m_state[name].busy = false;
 		obs_log(LOG_WARNING, "skin avatar: Minecraft sync for '%s' failed: %s", name.toUtf8().constData(),
 				msg.toUtf8().constData());
-	}
-
-	void Get(const QUrl &url, const QString &name, std::function<void(const QByteArray &)> done)
-	{
-		QNetworkRequest req(url);
-		req.setRawHeader("User-Agent", "skin-avatar-obs-plugin");
-		req.setTransferTimeout(15000);
-		QNetworkReply *r = m_net.get(req);
-		QObject::connect(r, &QNetworkReply::finished, [this, r, name, done]() {
-			const QByteArray body = r->readAll();
-			const bool ok = r->error() == QNetworkReply::NoError;
-			const QString err = r->errorString();
-			r->deleteLater();
-			if (!ok) {
-				Fail(name, err);
-				return;
-			}
-			done(body);
-		});
 	}
 
 	void Tick()
@@ -3144,68 +3174,85 @@ private:
 			FetchProfile(name);
 			return;
 		}
-		const QUrl url(QStringLiteral("https://api.mojang.com/users/profiles/minecraft/") +
-					   QString::fromUtf8(QUrl::toPercentEncoding(st.user)));
-		Get(url, name, [this, name](const QByteArray &body) {
-			const QString id = QJsonDocument::fromJson(body).object().value(QStringLiteral("id")).toString();
-			if (id.isEmpty()) {
-				Fail(name, QStringLiteral("username not found"));
-				return;
-			}
-			m_state[name].uuid = id;
-			FetchProfile(name);
-		});
+
+		const QString url = QStringLiteral("https://api.mojang.com/users/profiles/minecraft/") +
+							QString::fromUtf8(QUrl::toPercentEncoding(st.user));
+		QByteArray body;
+		QString err;
+		if (!HttpGet(url, body, err)) {
+			Fail(name, err);
+			return;
+		}
+		const QString id = QJsonDocument::fromJson(body).object().value(QStringLiteral("id")).toString();
+		if (id.isEmpty()) {
+			Fail(name, QStringLiteral("username not found"));
+			return;
+		}
+		m_state[name].uuid = id;
+		FetchProfile(name);
 	}
 
 	void FetchProfile(const QString &name)
 	{
-		const QUrl url(QStringLiteral("https://sessionserver.mojang.com/session/minecraft/profile/") + m_state[name].uuid);
-		Get(url, name, [this, name](const QByteArray &body) {
-			const QJsonArray props = QJsonDocument::fromJson(body).object().value(QStringLiteral("properties")).toArray();
-			QByteArray raw;
-			for (const QJsonValue &v : props) {
-				const QJsonObject p = v.toObject();
-				if (p.value(QStringLiteral("name")).toString() == QStringLiteral("textures"))
-					raw = QByteArray::fromBase64(p.value(QStringLiteral("value")).toString().toUtf8());
+		const QString url = QStringLiteral("https://sessionserver.mojang.com/session/minecraft/profile/") +
+							m_state[name].uuid;
+		QByteArray body;
+		QString err;
+		if (!HttpGet(url, body, err)) {
+			Fail(name, err);
+			return;
+		}
+
+		const QJsonArray props = QJsonDocument::fromJson(body).object().value(QStringLiteral("properties")).toArray();
+		QByteArray raw;
+		for (const QJsonValue &v : props) {
+			const QJsonObject p = v.toObject();
+			if (p.value(QStringLiteral("name")).toString() == QStringLiteral("textures"))
+				raw = QByteArray::fromBase64(p.value(QStringLiteral("value")).toString().toUtf8());
+		}
+		const QJsonObject tex = QJsonDocument::fromJson(raw).object().value(QStringLiteral("textures")).toObject();
+		const QJsonObject skin = tex.value(QStringLiteral("SKIN")).toObject();
+		const QString skinUrl = skin.value(QStringLiteral("url")).toString();
+		const QString capeUrl = tex.value(QStringLiteral("CAPE")).toObject().value(QStringLiteral("url")).toString();
+		const bool slim = skin.value(QStringLiteral("metadata")).toObject().value(QStringLiteral("model")).toString() ==
+						  QStringLiteral("slim");
+		if (skinUrl.isEmpty()) {
+			Fail(name, QStringLiteral("this account has no custom skin"));
+			return;
+		}
+
+		McState &st = m_state[name];
+		if (skinUrl == st.skin_url && capeUrl == st.cape_url) {
+			st.busy = false;
+			return;
+		}
+
+		QByteArray png;
+		if (!HttpGet(ToHttps(skinUrl), png, err)) {
+			Fail(name, err);
+			return;
+		}
+		QImage img;
+		if (!img.loadFromData(png)) {
+			Fail(name, QStringLiteral("skin download was not a valid image"));
+			return;
+		}
+		const QString skinFile = SaveTexture(skinUrl, png);
+		if (skinFile.isEmpty()) {
+			Fail(name, QStringLiteral("could not write the skin file"));
+			return;
+		}
+
+		QString capeFile;
+		if (!capeUrl.isEmpty()) {
+			QByteArray cape;
+			if (HttpGet(ToHttps(capeUrl), cape, err)) {
+				QImage c;
+				if (c.loadFromData(cape)) capeFile = SaveTexture(capeUrl, cape);
 			}
-			const QJsonObject tex = QJsonDocument::fromJson(raw).object().value(QStringLiteral("textures")).toObject();
-			const QJsonObject skin = tex.value(QStringLiteral("SKIN")).toObject();
-			const QString skinUrl = skin.value(QStringLiteral("url")).toString();
-			const QString capeUrl = tex.value(QStringLiteral("CAPE")).toObject().value(QStringLiteral("url")).toString();
-			const bool slim = skin.value(QStringLiteral("metadata")).toObject().value(QStringLiteral("model")).toString() ==
-							  QStringLiteral("slim");
-			if (skinUrl.isEmpty()) {
-				Fail(name, QStringLiteral("this account has no custom skin"));
-				return;
-			}
-			McState &st = m_state[name];
-			if (skinUrl == st.skin_url && capeUrl == st.cape_url) {
-				st.busy = false;
-				return;
-			}
-			Get(QUrl(ToHttps(skinUrl)), name, [this, name, skinUrl, capeUrl, slim](const QByteArray &png) {
-				QImage img;
-				if (!img.loadFromData(png)) {
-					Fail(name, QStringLiteral("skin download was not a valid image"));
-					return;
-				}
-				const QString skinFile = SaveTexture(skinUrl, png);
-				if (skinFile.isEmpty()) {
-					Fail(name, QStringLiteral("could not write the skin file"));
-					return;
-				}
-				if (capeUrl.isEmpty()) {
-					Finish(name, skinUrl, capeUrl, skinFile, QString(), slim);
-					return;
-				}
-				Get(QUrl(ToHttps(capeUrl)), name, [this, name, skinUrl, capeUrl, skinFile, slim](const QByteArray &cape) {
-					QString capeFile;
-					QImage c;
-					if (c.loadFromData(cape)) capeFile = SaveTexture(capeUrl, cape);
-					Finish(name, skinUrl, capeUrl, skinFile, capeFile, slim);
-				});
-			});
-		});
+		}
+
+		Finish(name, skinUrl, capeUrl, skinFile, capeFile, slim);
 	}
 
 	void Finish(const QString &name, const QString &skinUrl, const QString &capeUrl, const QString &skinFile,
@@ -3235,7 +3282,8 @@ static McSync *g_mc = nullptr;
  * =========================================================================== */
 bool obs_module_load(void)
 {
-	std::memset(&g_info, 0, sizeof(g_info));
+	obs_log(LOG_INFO, "[skin-avatar] libcurl version: %s", curl_version());
+	obs_register_source(&skin_avatar_info);
 	g_info.id = kSourceId;
 	g_info.type = OBS_SOURCE_TYPE_INPUT;
 	g_info.output_flags = OBS_SOURCE_VIDEO | OBS_SOURCE_CUSTOM_DRAW;
