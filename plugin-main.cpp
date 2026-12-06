@@ -6,6 +6,7 @@
 #include <util/platform.h>
 #include <plugin-support.h>
 #include <curl/curl.h>
+#include <zlib.h>
 
 #include <QColor>
 #include <QColorDialog>
@@ -30,6 +31,7 @@
 #include <cmath>
 #include <cstring>
 #include <memory>
+#include <mutex>
 #include <random>
 #include <string>
 #include <thread>
@@ -53,6 +55,32 @@ std::atomic<int> g_cursor_mode{0};
 std::atomic<bool> g_mc_force{false};
 std::atomic<float> g_link_hurt{0.f};
 std::atomic<float> g_hurt_test{0.f};
+std::atomic<bool> g_assets_force{false};
+std::mutex g_assets_mu;
+std::string g_assets_root;
+
+std::string assets_root_get()
+{
+	std::lock_guard<std::mutex> lk(g_assets_mu);
+	return g_assets_root;
+}
+
+void assets_root_set(const std::string &v)
+{
+	std::lock_guard<std::mutex> lk(g_assets_mu);
+	g_assets_root = v;
+}
+
+std::string eff_dir(const std::string &setting, const std::string &assets_dir, bool auto_on, const char *sub)
+{
+	if (!setting.empty()) return setting;
+	if (!assets_dir.empty()) return assets_dir + sub;
+	if (auto_on) {
+		const std::string r = assets_root_get();
+		if (!r.empty()) return r + sub;
+	}
+	return std::string();
+}
 
 float rnd(float a, float b)
 {
@@ -241,6 +269,16 @@ struct Avatar {
 	gs_texture_t *armor_tex[4] = {nullptr, nullptr, nullptr, nullptr};
 	uint32_t armor_w[4] = {64, 64, 64, 64};
 	uint32_t armor_h[4] = {32, 32, 32, 32};
+
+	bool assets_auto = false;
+	std::string held_name;
+	std::string item_dir;
+	gs_texture_t *held_tex = nullptr;
+	std::vector<uint8_t> held_alpha;
+	int held_w = 0;
+	int held_h = 0;
+	int held_texh = 0;
+	bool held_block = false;
 
 	std::atomic<float> rms{0.f};
 	std::atomic<uint64_t> rms_time{0};
@@ -1213,6 +1251,85 @@ void load_armor(Avatar *a)
 	}
 }
 
+void clear_held(Avatar *a)
+{
+	if (a->held_tex) gs_texture_destroy(a->held_tex);
+	a->held_tex = nullptr;
+	a->held_alpha.clear();
+	a->held_w = a->held_h = a->held_texh = 0;
+	a->held_block = false;
+}
+
+void load_held(Avatar *a)
+{
+	clear_held(a);
+	if (a->held_name.empty() || a->item_dir.empty()) return;
+
+	std::string base = a->item_dir;
+	if (base.back() != '/' && base.back() != '\\') base += '/';
+	const std::string n = a->held_name;
+	const std::string cands[] = {base + "item/" + n + ".png", base + "textures/item/" + n + ".png", base + n + ".png",
+								 base + "block/" + n + ".png", base + "textures/block/" + n + ".png",
+								 base + "block/" + n + "_side.png", base + "block/" + n + "_top.png"};
+	for (size_t i = 0; i < sizeof(cands) / sizeof(cands[0]); ++i) {
+		QImage img(QString::fromUtf8(cands[i].c_str()));
+		if (img.isNull()) continue;
+		img = img.convertToFormat(QImage::Format_RGBA8888);
+		if (img.isNull()) continue;
+		gs_texture_t *tex = gs_texture_create_from_file(cands[i].c_str());
+		if (!tex) continue;
+		a->held_tex = tex;
+		a->held_block = i >= 3;
+		a->held_w = img.width();
+		a->held_h = std::min(img.height(), img.width());
+		a->held_texh = img.height();
+		a->held_alpha.assign((size_t)a->held_w * a->held_h, 0);
+		for (int y = 0; y < a->held_h; ++y)
+			for (int x = 0; x < a->held_w; ++x)
+				a->held_alpha[(size_t)y * a->held_w + x] = img.constScanLine(y)[(size_t)x * 4 + 3];
+		return;
+	}
+}
+
+void emit_item_voxels(const Avatar *a)
+{
+	const int w = a->held_w, h = a->held_h;
+	const float us = 13.f / (float)std::max(w, h);
+	const float gx = w * 0.2f, gy = h * 0.8f;
+	const float z0 = -us * 0.5f, z1 = us * 0.5f;
+	auto solid = [&](int x, int y) {
+		return x >= 0 && y >= 0 && x < w && y < h && a->held_alpha[(size_t)y * w + x] > 8;
+	};
+	for (int py = 0; py < h; ++py) {
+		for (int px = 0; px < w; ++px) {
+			if (!solid(px, py)) continue;
+			const float x0 = ((float)px - gx) * us, x1 = x0 + us;
+			const float y1 = (gy - (float)py) * us, y0 = y1 - us;
+			const float u = ((float)px + 0.5f) / (float)w;
+			const float v = ((float)py + 0.5f) / (float)a->held_texh;
+			auto q = [&](V3 p0, V3 p1, V3 p2, V3 p3) { emit_quad(p0, p1, p2, p3, u, v, u, v); };
+			q({x0, y1, z1}, {x1, y1, z1}, {x1, y0, z1}, {x0, y0, z1});
+			q({x1, y1, z0}, {x0, y1, z0}, {x0, y0, z0}, {x1, y0, z0});
+			if (!solid(px, py - 1)) q({x0, y1, z0}, {x1, y1, z0}, {x1, y1, z1}, {x0, y1, z1});
+			if (!solid(px, py + 1)) q({x0, y0, z0}, {x1, y0, z0}, {x1, y0, z1}, {x0, y0, z1});
+			if (!solid(px - 1, py)) q({x0, y1, z0}, {x0, y1, z1}, {x0, y0, z1}, {x0, y0, z0});
+			if (!solid(px + 1, py)) q({x1, y1, z1}, {x1, y1, z0}, {x1, y0, z0}, {x1, y0, z1});
+		}
+	}
+}
+
+void emit_item_cube()
+{
+	const float h = 3.5f;
+	const float x0 = -h, x1 = h, y0 = -h, y1 = h, z0 = -h, z1 = h;
+	emit_quad({x0, y1, z1}, {x1, y1, z1}, {x1, y0, z1}, {x0, y0, z1}, 0.f, 0.f, 1.f, 1.f);
+	emit_quad({x1, y1, z0}, {x0, y1, z0}, {x0, y0, z0}, {x1, y0, z0}, 0.f, 0.f, 1.f, 1.f);
+	emit_quad({x0, y1, z0}, {x1, y1, z0}, {x1, y1, z1}, {x0, y1, z1}, 0.f, 0.f, 1.f, 1.f);
+	emit_quad({x0, y0, z0}, {x1, y0, z0}, {x1, y0, z1}, {x0, y0, z1}, 0.f, 0.f, 1.f, 1.f);
+	emit_quad({x0, y1, z0}, {x0, y1, z1}, {x0, y0, z1}, {x0, y0, z0}, 0.f, 0.f, 1.f, 1.f);
+	emit_quad({x1, y1, z1}, {x1, y1, z0}, {x1, y0, z0}, {x1, y0, z1}, 0.f, 0.f, 1.f, 1.f);
+}
+
 Pose pose_target(int idx, float t)
 {
 	Pose p;
@@ -1320,7 +1437,10 @@ const char *sa_name(void *) { return "Minecraft Skin Avatar (3D)"; }
 void sa_update(void *data, obs_data_t *s)
 {
 	Avatar *a = static_cast<Avatar *>(data);
-	std::string particle_dir = obs_data_get_string(s, "particle_dir");
+	const std::string assets_dir = obs_data_get_string(s, "assets_dir");
+	a->assets_auto = obs_data_get_bool(s, "mc_assets_auto");
+	std::string particle_dir =
+		eff_dir(obs_data_get_string(s, "particle_dir"), assets_dir, a->assets_auto, "/particle");
 	if (particle_dir != a->particle_dir || !a->fx_ready) {
 		obs_enter_graphics();
 		load_fx_textures(a, particle_dir);
@@ -1389,7 +1509,7 @@ void sa_update(void *data, obs_data_t *s)
 	a->fx_size = (float)obs_data_get_double(s, "fx_size");
 	a->fx_wind = (float)obs_data_get_double(s, "fx_wind");
 
-	std::string armor_dir = obs_data_get_string(s, "armor_dir");
+	std::string armor_dir = eff_dir(obs_data_get_string(s, "armor_dir"), assets_dir, a->assets_auto, "");
 	bool armor_changed = armor_dir != a->armor_dir;
 	for (int i = 0; i < 4; ++i) {
 		int m = (int)obs_data_get_int(s, kArmorKeys[i]);
@@ -1400,6 +1520,16 @@ void sa_update(void *data, obs_data_t *s)
 		a->armor_dir = armor_dir;
 		obs_enter_graphics();
 		load_armor(a);
+		obs_leave_graphics();
+	}
+
+	std::string held = obs_data_get_string(s, "held_item");
+	std::string item_dir = eff_dir("", assets_dir, a->assets_auto, "");
+	if (held != a->held_name || item_dir != a->item_dir) {
+		a->held_name = held;
+		a->item_dir = item_dir;
+		obs_enter_graphics();
+		load_held(a);
 		obs_leave_graphics();
 	}
 
@@ -1478,6 +1608,10 @@ void sa_defaults(obs_data_t *s)
 	obs_data_set_default_string(s, "armor_dir", "");
 	for (int i = 0; i < 4; ++i) obs_data_set_default_int(s, kArmorKeys[i], 0);
 	obs_data_set_default_bool(s, "link_on", false);
+	obs_data_set_default_string(s, "held_item", "");
+	obs_data_set_default_bool(s, "mc_assets_auto", false);
+	obs_data_set_default_string(s, "mc_assets_version", "");
+	obs_data_set_default_string(s, "assets_dir", "");
 	obs_data_set_default_bool(s, "mc_sync", false);
 	obs_data_set_default_string(s, "mc_username", "");
 	obs_data_set_default_int(s, "mc_refresh_sec", 15);
@@ -1496,6 +1630,12 @@ bool add_audio_sources(void *param, obs_source_t *src)
 bool mc_refresh_clicked(obs_properties_t *, obs_property_t *, void *)
 {
 	g_mc_force.store(true);
+	return false;
+}
+
+bool assets_refresh_clicked(obs_properties_t *, obs_property_t *, void *)
+{
+	g_assets_force.store(true);
 	return false;
 }
 
@@ -1666,7 +1806,15 @@ obs_properties_t *sa_props(void *)
 	obs_properties_t *lg = obs_properties_create();
 	obs_properties_add_bool(lg, "link_on", "Link to the Minecraft mod (armor and damage flash)");
 	obs_properties_add_button(lg, "hurt_test", "Test damage flash", hurt_test_clicked);
+	obs_properties_add_text(lg, "held_item", "Held item (set by the mod, or type e.g. diamond_sword)", OBS_TEXT_DEFAULT);
 	obs_properties_add_group(p, "link_group", "Minecraft game link", OBS_GROUP_NORMAL, lg);
+
+	obs_properties_t *tg = obs_properties_create();
+	obs_properties_add_bool(tg, "mc_assets_auto", "Download textures from Mojang automatically (needs internet once)");
+	obs_properties_add_text(tg, "mc_assets_version", "Minecraft version (blank = latest)", OBS_TEXT_DEFAULT);
+	obs_properties_add_path(tg, "assets_dir", "Or use an extracted textures folder", OBS_PATH_DIRECTORY, nullptr, nullptr);
+	obs_properties_add_button(tg, "assets_now", "Download / refresh now", assets_refresh_clicked);
+	obs_properties_add_group(p, "assets_group", "Minecraft textures (items, armor, particles)", OBS_GROUP_NORMAL, tg);
 
 	obs_properties_add_float_slider(p, "sway", "Head sway and idle motion", 0.0, 3.0, 0.05);
 	obs_properties_add_float_slider(p, "bounce", "Talk reaction", 0.0, 3.0, 0.05);
@@ -1760,6 +1908,7 @@ void sa_destroy(void *data)
 	if (a->skin_texture) gs_texture_destroy(a->skin_texture);
 	if (a->cape_texture) gs_texture_destroy(a->cape_texture);
 	clear_fx_textures(a);
+	clear_held(a);
 	for (int i = 0; i < 4; ++i)
 		if (a->armor_tex[i]) gs_texture_destroy(a->armor_tex[i]);
 	if (a->fx_effect) gs_effect_destroy(a->fx_effect);
@@ -2090,6 +2239,34 @@ void draw_scene(Avatar *a)
 			gs_matrix_pop();
 		}
 		cur_ti = &ti;
+	};
+
+	auto held_draw = [&]() {
+		if (!a->held_tex) return;
+		bind(a->held_tex);
+		while (gs_effect_loop(aeff, "Draw")) {
+			root_in();
+			upper_in();
+			gs_matrix_translate3f(-4.f - aw / 2.f, 24.f, 0.f);
+			gs_matrix_rotaa4f(1.f, 0.f, 0.f, rarm);
+			gs_matrix_rotaa4f(0.f, 0.f, 1.f, P.arz + 0.03f);
+			gs_matrix_translate3f(0.f, -6.f, 0.f);
+			gs_matrix_rotaa4f(1.f, 0.f, 0.f, relbow);
+			gs_matrix_rotaa4f(0.f, 0.f, 1.f, P.fzr);
+			gs_matrix_translate3f(0.f, a->held_block ? -3.f : -5.f, a->held_block ? 3.f : 1.5f);
+			if (!a->held_block) gs_matrix_rotaa4f(1.f, 0.f, 0.f, 0.9f);
+			gs_render_start(true);
+			if (a->held_block) emit_item_cube();
+			else emit_item_voxels(a);
+			gs_vertbuffer_t *vb = gs_render_save();
+			if (vb) {
+				gs_load_vertexbuffer(vb);
+				gs_draw(GS_TRIS, 0, 0);
+				gs_vertexbuffer_destroy(vb);
+			}
+			gs_matrix_pop();
+			gs_matrix_pop();
+		}
 	};
 
 	while (gs_effect_loop(aeff, "Draw")) parts(0);
@@ -2440,6 +2617,8 @@ void draw_scene(Avatar *a)
 
 	for (int slot = 0; slot < 4; ++slot)
 		if (a->armor_tex[slot]) armor_draw(slot);
+
+	held_draw();
 
 	/* Particles live on a camera-facing plane through the avatar's centre. */
 	gs_matrix_push();
@@ -3057,7 +3236,7 @@ static size_t mc_curl_write(void *p, size_t s, size_t n, void *u)
 	return s * n;
 }
 
-static bool mc_http_get(const QString &url, QByteArray &out, QString &err, long *code_out = nullptr)
+static bool mc_http_get(const QString &url, QByteArray &out, QString &err, long *code_out = nullptr, long timeout = 15)
 {
 	CURL *c = curl_easy_init();
 	if (!c) {
@@ -3071,7 +3250,7 @@ static bool mc_http_get(const QString &url, QByteArray &out, QString &err, long 
 	curl_easy_setopt(c, CURLOPT_WRITEDATA, &body);
 	curl_easy_setopt(c, CURLOPT_FOLLOWLOCATION, 1L);
 	curl_easy_setopt(c, CURLOPT_USERAGENT, "skin-avatar-obs-plugin");
-	curl_easy_setopt(c, CURLOPT_TIMEOUT, 15L);
+	curl_easy_setopt(c, CURLOPT_TIMEOUT, timeout);
 	curl_easy_setopt(c, CURLOPT_NOSIGNAL, 1L);
 
 	const CURLcode r = curl_easy_perform(c);
@@ -3312,6 +3491,309 @@ private:
 
 static McSync *g_mc = nullptr;
 
+/* ===========================================================================
+ *  Minecraft texture download: gets the official client from Mojang once, then
+ *  unpacks only the textures this plugin uses into a local cache folder.
+ * =========================================================================== */
+static quint16 zip_u16(const uchar *p) { return (quint16)(p[0] | (p[1] << 8)); }
+static quint32 zip_u32(const uchar *p)
+{
+	return (quint32)p[0] | ((quint32)p[1] << 8) | ((quint32)p[2] << 16) | ((quint32)p[3] << 24);
+}
+
+static bool zip_extract_textures(const QByteArray &zip, const QString &out_dir, int &count, QString &err)
+{
+	static const char *const kRoot = "assets/minecraft/textures/";
+	static const char *const kWanted[] = {"item/", "block/", "entity/equipment/", "models/armor/", "particle/"};
+	count = 0;
+	const uchar *d = reinterpret_cast<const uchar *>(zip.constData());
+	const qint64 n = zip.size();
+	if (n < 22) {
+		err = QStringLiteral("not a zip file");
+		return false;
+	}
+	qint64 eocd = -1;
+	const qint64 lowest = std::max<qint64>(0, n - 22 - 65535);
+	for (qint64 i = n - 22; i >= lowest; --i) {
+		if (zip_u32(d + i) == 0x06054b50u) {
+			eocd = i;
+			break;
+		}
+	}
+	if (eocd < 0) {
+		err = QStringLiteral("zip directory not found");
+		return false;
+	}
+	const quint16 entries = zip_u16(d + eocd + 10);
+	const quint32 cd_off = zip_u32(d + eocd + 16);
+	if (entries == 0xFFFF || cd_off == 0xFFFFFFFFu) {
+		err = QStringLiteral("zip64 archives are not supported");
+		return false;
+	}
+
+	const qint64 root_len = (qint64)std::strlen(kRoot);
+	qint64 p = cd_off;
+	for (quint16 e = 0; e < entries; ++e) {
+		if (p + 46 > n || zip_u32(d + p) != 0x02014b50u) {
+			err = QStringLiteral("bad zip directory entry");
+			return false;
+		}
+		const quint16 method = zip_u16(d + p + 10);
+		const quint32 csize = zip_u32(d + p + 20);
+		const quint32 usize = zip_u32(d + p + 24);
+		const quint16 nlen = zip_u16(d + p + 28);
+		const quint16 elen = zip_u16(d + p + 30);
+		const quint16 clen = zip_u16(d + p + 32);
+		const quint32 lho = zip_u32(d + p + 42);
+		if (p + 46 + nlen > n) {
+			err = QStringLiteral("bad zip directory entry");
+			return false;
+		}
+		const QString name = QString::fromUtf8(reinterpret_cast<const char *>(d + p + 46), nlen);
+		p += 46 + nlen + elen + clen;
+
+		if (!name.startsWith(QLatin1String(kRoot)) || !name.endsWith(QLatin1String(".png")) || name.contains(QLatin1String("..")))
+			continue;
+		const QString rel = name.mid((int)root_len);
+		bool wanted = false;
+		for (const char *w : kWanted)
+			if (rel.startsWith(QLatin1String(w))) wanted = true;
+		if (!wanted) continue;
+
+		if ((qint64)lho + 30 > n || zip_u32(d + lho) != 0x04034b50u) continue;
+		const qint64 data_off = (qint64)lho + 30 + zip_u16(d + lho + 26) + zip_u16(d + lho + 28);
+		if (data_off + csize > n) continue;
+
+		QByteArray out;
+		if (method == 0) {
+			out = QByteArray(reinterpret_cast<const char *>(d + data_off), (int)csize);
+		} else if (method == 8) {
+			out.resize((int)usize);
+			z_stream zs;
+			std::memset(&zs, 0, sizeof(zs));
+			if (inflateInit2(&zs, -MAX_WBITS) != Z_OK) continue;
+			zs.next_in = const_cast<Bytef *>(d + data_off);
+			zs.avail_in = csize;
+			zs.next_out = reinterpret_cast<Bytef *>(out.data());
+			zs.avail_out = usize;
+			const int rc = inflate(&zs, Z_FINISH);
+			inflateEnd(&zs);
+			if (rc != Z_STREAM_END) continue;
+		} else {
+			continue;
+		}
+
+		const QString dest = out_dir + QLatin1Char('/') + rel;
+		QDir().mkpath(QFileInfo(dest).absolutePath());
+		QFile f(dest);
+		if (!f.open(QIODevice::WriteOnly)) continue;
+		f.write(out);
+		f.close();
+		++count;
+	}
+	return true;
+}
+
+struct AssetResult {
+	bool ok = false;
+	QString error;
+	QString root;
+	QString version;
+};
+
+static AssetResult assets_prepare(const QString &want)
+{
+	AssetResult r;
+	QString err;
+	QByteArray body;
+	const QString base = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation) +
+						 QStringLiteral("/skin_avatar/mc_assets");
+	QDir().mkpath(base);
+
+	QString ver = want.trimmed();
+	QJsonObject manifest;
+	const bool have_manifest =
+		mc_http_get(QStringLiteral("https://piston-meta.mojang.com/mc/game/version_manifest_v2.json"), body, err);
+	if (have_manifest) manifest = QJsonDocument::fromJson(body).object();
+	if (ver.isEmpty() && have_manifest)
+		ver = manifest.value(QStringLiteral("latest")).toObject().value(QStringLiteral("release")).toString();
+
+	if (ver.isEmpty()) {
+		const QStringList cached = QDir(base).entryList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Time);
+		for (const QString &c : cached) {
+			if (QFile::exists(base + QLatin1Char('/') + c + QStringLiteral("/.done"))) {
+				ver = c;
+				break;
+			}
+		}
+	}
+	if (ver.isEmpty()) {
+		r.error = have_manifest ? QStringLiteral("could not work out a Minecraft version") : err;
+		return r;
+	}
+
+	const QString dest = base + QLatin1Char('/') + ver;
+	if (QFile::exists(dest + QStringLiteral("/.done"))) {
+		r.ok = true;
+		r.root = dest;
+		r.version = ver;
+		return r;
+	}
+	if (!have_manifest) {
+		r.error = err;
+		return r;
+	}
+
+	QString ver_url;
+	for (const QJsonValue &v : manifest.value(QStringLiteral("versions")).toArray()) {
+		const QJsonObject o = v.toObject();
+		if (o.value(QStringLiteral("id")).toString() == ver) ver_url = o.value(QStringLiteral("url")).toString();
+	}
+	if (ver_url.isEmpty()) {
+		r.error = QStringLiteral("Minecraft version '%1' was not found").arg(ver);
+		return r;
+	}
+	if (!mc_http_get(ver_url, body, err)) {
+		r.error = err;
+		return r;
+	}
+	const QJsonObject client =
+		QJsonDocument::fromJson(body).object().value(QStringLiteral("downloads")).toObject().value(QStringLiteral("client")).toObject();
+	const QString jar_url = client.value(QStringLiteral("url")).toString();
+	const QString sha1 = client.value(QStringLiteral("sha1")).toString();
+	if (jar_url.isEmpty()) {
+		r.error = QStringLiteral("no client download listed for %1").arg(ver);
+		return r;
+	}
+
+	QByteArray jar;
+	if (!mc_http_get(jar_url, jar, err, nullptr, 900)) {
+		r.error = err;
+		return r;
+	}
+	if (!sha1.isEmpty() &&
+		QString::fromLatin1(QCryptographicHash::hash(jar, QCryptographicHash::Sha1).toHex()) != sha1.toLower()) {
+		r.error = QStringLiteral("downloaded client did not match its checksum");
+		return r;
+	}
+
+	QDir(dest).removeRecursively();
+	QDir().mkpath(dest);
+	int count = 0;
+	if (!zip_extract_textures(jar, dest, count, err)) {
+		r.error = err;
+		return r;
+	}
+	if (count == 0) {
+		r.error = QStringLiteral("no textures were found in the client file");
+		return r;
+	}
+	QFile done(dest + QStringLiteral("/.done"));
+	if (done.open(QIODevice::WriteOnly)) {
+		done.write(QByteArray::number(count));
+		done.close();
+	}
+	r.ok = true;
+	r.root = dest;
+	r.version = ver;
+	return r;
+}
+
+class AssetSync {
+public:
+	AssetSync() : m_alive(std::make_shared<bool>(true))
+	{
+		m_timer.setInterval(3000);
+		QObject::connect(&m_timer, &QTimer::timeout, [this]() { Tick(); });
+		m_timer.start();
+	}
+
+	~AssetSync()
+	{
+		m_timer.stop();
+		*m_alive = false;
+	}
+
+private:
+	QTimer m_timer;
+	std::shared_ptr<bool> m_alive;
+	bool m_busy = false;
+	qint64 m_retry_at = 0;
+	QString m_done_key;
+
+	static QStringList SourceNames()
+	{
+		struct Ctx { QStringList names; } ctx;
+		obs_enum_sources([](void *p, obs_source_t *s) -> bool {
+			auto *c = static_cast<Ctx *>(p);
+			const char *id = obs_source_get_id(s);
+			if (id && std::strcmp(id, kSourceId) == 0) {
+				const char *n = obs_source_get_name(s);
+				if (n && *n) c->names.append(QString::fromUtf8(n));
+			}
+			return true;
+		}, &ctx);
+		return ctx.names;
+	}
+
+	void Tick()
+	{
+		if (m_busy) return;
+		const bool force = g_assets_force.exchange(false);
+		bool any = false;
+		QString want;
+		for (const QString &n : SourceNames()) {
+			obs_source_t *src = obs_get_source_by_name(n.toUtf8().constData());
+			if (!src) continue;
+			obs_data_t *s = obs_source_get_settings(src);
+			if (obs_data_get_bool(s, "mc_assets_auto")) {
+				if (!any) want = QString::fromUtf8(obs_data_get_string(s, "mc_assets_version")).trimmed();
+				any = true;
+			}
+			obs_data_release(s);
+			obs_source_release(src);
+		}
+		if (!any) return;
+
+		const qint64 now = QDateTime::currentSecsSinceEpoch();
+		if (!force && now < m_retry_at) return;
+		if (!force && m_done_key == want && !assets_root_get().empty()) return;
+
+		m_busy = true;
+		std::shared_ptr<bool> alive = m_alive;
+		std::thread([this, alive, want]() {
+			const AssetResult r = assets_prepare(want);
+			QMetaObject::invokeMethod(QCoreApplication::instance(), [this, alive, want, r]() {
+				if (!*alive) return;
+				Done(want, r);
+			}, Qt::QueuedConnection);
+		}).detach();
+	}
+
+	void Done(const QString &want, const AssetResult &r)
+	{
+		m_busy = false;
+		if (!r.ok) {
+			m_retry_at = QDateTime::currentSecsSinceEpoch() + 300;
+			obs_log(LOG_WARNING, "skin avatar: texture download failed: %s", r.error.toUtf8().constData());
+			return;
+		}
+		m_done_key = want;
+		assets_root_set(r.root.toUtf8().constData());
+		obs_log(LOG_INFO, "skin avatar: Minecraft %s textures ready", r.version.toUtf8().constData());
+		for (const QString &n : SourceNames()) {
+			obs_source_t *src = obs_get_source_by_name(n.toUtf8().constData());
+			if (!src) continue;
+			obs_data_t *s = obs_source_get_settings(src);
+			obs_source_update(src, s);
+			obs_data_release(s);
+			obs_source_release(src);
+		}
+	}
+};
+
+static AssetSync *g_assets = nullptr;
+
 class LinkReader {
 public:
 	LinkReader()
@@ -3403,7 +3885,12 @@ private:
 							 Material(o.value(QStringLiteral("chest")).toString()),
 							 Material(o.value(QStringLiteral("legs")).toString()),
 							 Material(o.value(QStringLiteral("boots")).toString())};
-		const QString sig = QStringLiteral("%1,%2,%3,%4").arg(mats[0]).arg(mats[1]).arg(mats[2]).arg(mats[3]);
+		QString hand;
+		for (const QChar ch : o.value(QStringLiteral("hand")).toString())
+			if ((ch >= QLatin1Char('a') && ch <= QLatin1Char('z')) || (ch >= QLatin1Char('0') && ch <= QLatin1Char('9')) ||
+				ch == QLatin1Char('_'))
+				hand.append(ch);
+		const QString sig = QStringLiteral("%1,%2,%3,%4,%5").arg(mats[0]).arg(mats[1]).arg(mats[2]).arg(mats[3]).arg(hand);
 		for (const QString &n : m_linked) {
 			if (m_applied.value(n) == sig) continue;
 			m_applied[n] = sig;
@@ -3411,6 +3898,7 @@ private:
 			if (!src) continue;
 			obs_data_t *s = obs_source_get_settings(src);
 			for (int i = 0; i < 4; ++i) obs_data_set_int(s, kArmorKeys[i], mats[i]);
+			obs_data_set_string(s, "held_item", hand.toUtf8().constData());
 			obs_source_update(src, s);
 			obs_data_release(s);
 			obs_source_release(src);
@@ -3446,6 +3934,7 @@ bool obs_module_load(void)
 	start_cursor_tracker();
 	g_mc = new McSync();
 	g_link = new LinkReader();
+	g_assets = new AssetSync();
 
 	auto *dock = new SkinAvatarDock();
 	if (!obs_frontend_add_dock_by_id("skin_avatar_dock", "Skin Avatar", dock)) {
@@ -3459,6 +3948,8 @@ bool obs_module_load(void)
 
 void obs_module_unload(void)
 {
+	delete g_assets;
+	g_assets = nullptr;
 	delete g_link;
 	g_link = nullptr;
 	delete g_mc;
