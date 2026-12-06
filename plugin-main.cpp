@@ -305,12 +305,75 @@ void attach_audio(Avatar *a)
 		obs_source_add_audio_capture_callback(a->audio_src, audio_cb, a);
 }
 
-/* ---------- skin ---------- */
-static size_t curl_to_string(...) { ... }
-static size_t curl_to_file(...) { ... }
-static std::string http_get(...) { ... }
-static bool http_download(...) { ... }
-static std::string b64_decode(...) { ... }
+static size_t curl_to_string(void *p, size_t s, size_t n, void *u)
+{
+	auto *out = static_cast<std::string *>(u);
+	out->append(static_cast<char *>(p), s * n);
+	return s * n;
+}
+
+static size_t curl_to_file(void *p, size_t s, size_t n, void *u)
+{
+	return fwrite(p, s, n, static_cast<FILE *>(u));
+}
+
+static std::string http_get(const std::string &url)
+{
+	CURL *c = curl_easy_init();
+	if (!c) return {};
+	std::string out;
+	curl_easy_setopt(c, CURLOPT_URL, url.c_str());
+	curl_easy_setopt(c, CURLOPT_WRITEFUNCTION, curl_to_string);
+	curl_easy_setopt(c, CURLOPT_WRITEDATA, &out);
+	curl_easy_setopt(c, CURLOPT_FOLLOWLOCATION, 1L);
+	curl_easy_setopt(c, CURLOPT_USERAGENT, "OBS-SkinAvatar/1.0");
+	curl_easy_setopt(c, CURLOPT_TIMEOUT, 10L);
+	CURLcode r = curl_easy_perform(c);
+	curl_easy_cleanup(c);
+	if (r != CURLE_OK) {
+		obs_log(LOG_WARNING, "[skin-avatar] http_get failed (%d): %s", (int)r, url.c_str());
+		return {};
+	}
+	return out;
+}
+
+static bool http_download(const std::string &url, const std::string &path)
+{
+	CURL *c = curl_easy_init();
+	if (!c) return false;
+	FILE *fp = fopen(path.c_str(), "wb");
+	if (!fp) { curl_easy_cleanup(c); return false; }
+	curl_easy_setopt(c, CURLOPT_URL, url.c_str());
+	curl_easy_setopt(c, CURLOPT_WRITEFUNCTION, curl_to_file);
+	curl_easy_setopt(c, CURLOPT_WRITEDATA, fp);
+	curl_easy_setopt(c, CURLOPT_FOLLOWLOCATION, 1L);
+	curl_easy_setopt(c, CURLOPT_USERAGENT, "OBS-SkinAvatar/1.0");
+	curl_easy_setopt(c, CURLOPT_TIMEOUT, 30L);
+	CURLcode r = curl_easy_perform(c);
+	fclose(fp);
+	curl_easy_cleanup(c);
+	return r == CURLE_OK;
+}
+
+static std::string b64_decode(const std::string &in)
+{
+	static const std::string tbl =
+		"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+	std::string out;
+	int val = 0, bits = -8;
+	for (unsigned char c : in) {
+		if (c == '=') break;
+		auto p = tbl.find(c);
+		if (p == std::string::npos) continue;
+		val = (val << 6) + (int)p;
+		bits += 6;
+		if (bits >= 0) {
+			out.push_back(char((val >> bits) & 0xFF));
+			bits -= 8;
+		}
+	}
+	return out;
+}
 
 void load_skin(Avatar *a)
 {
@@ -321,17 +384,17 @@ void load_skin(Avatar *a)
 	}
 	obs_leave_graphics();
 
-	if (a->skin_path.empty()) {
-    obs_log(LOG_WARNING, "[skin-avatar] load_skin: skin_path is empty");
-    return;
-}
-obs_log(LOG_INFO, "[skin-avatar] load_skin: loading '%s'", a->skin_path.c_str());
-
 	a->img_loaded = false;
 	a->skin_width = 0;
 	a->skin_height = 0;
 	a->overlay_alpha.clear();
 	a->detected_slim = false;
+
+	if (a->skin_path.empty()) {
+    	obs_log(LOG_WARNING, "[skin-avatar] load_skin: skin_path is empty");
+    	return;
+	}
+	obs_log(LOG_INFO, "[skin-avatar] load_skin: loading '%s'", a->skin_path.c_str());
 
 	if (a->skin_path.empty())
 		return;
@@ -2460,11 +2523,11 @@ struct obs_source_info skin_avatar_info = {
 	.get_name = sa_name,
 	.create = sa_create,
 	.destroy = sa_destroy,
-	.update = sa_update,
-	.get_defaults = sa_defaults,
-	.get_properties = sa_props,
 	.get_width = sa_width,
 	.get_height = sa_height,
+	.get_defaults = sa_defaults,
+	.get_properties = sa_props,
+	.update = sa_update,
 	.video_tick = sa_tick,
 	.video_render = sa_render,
 };
