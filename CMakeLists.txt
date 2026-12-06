@@ -16,10 +16,8 @@ add_library(${CMAKE_PROJECT_NAME} MODULE)
 target_compile_features(${CMAKE_PROJECT_NAME} PRIVATE cxx_std_20)
 
 find_package(libobs REQUIRED)
-target_link_libraries(${CMAKE_PROJECT_NAME} PRIVATE OBS::libobs)
-
 find_package(CURL REQUIRED)
-target_link_libraries(${CMAKE_PROJECT_NAME} PRIVATE CURL::libcurl)
+target_link_libraries(${CMAKE_PROJECT_NAME} PRIVATE OBS::libobs CURL::libcurl)
 
 if(ENABLE_FRONTEND_API)
     find_package(obs-frontend-api REQUIRED)
@@ -27,11 +25,11 @@ if(ENABLE_FRONTEND_API)
 endif()
 
 if(ENABLE_QT)
-    find_package(Qt6 6.8 COMPONENTS Widgets Core Network REQUIRED)
+    find_package(Qt6 6.8 COMPONENTS Widgets Core REQUIRED)
 
     target_link_libraries(
         ${CMAKE_PROJECT_NAME}
-        PRIVATE Qt6::Core Qt6::Widgets Qt6::Network
+        PRIVATE Qt6::Core Qt6::Widgets
     )
 
     target_compile_options(
