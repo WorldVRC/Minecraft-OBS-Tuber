@@ -314,6 +314,12 @@ void load_skin(Avatar *a)
 	}
 	obs_leave_graphics();
 
+	if (a->skin_path.empty()) {
+    obs_log(LOG_WARNING, "[skin-avatar] load_skin: skin_path is empty");
+    return;
+}
+obs_log(LOG_INFO, "[skin-avatar] load_skin: loading '%s'", a->skin_path.c_str());
+
 	a->img_loaded = false;
 	a->skin_width = 0;
 	a->skin_height = 0;
@@ -324,8 +330,10 @@ void load_skin(Avatar *a)
 		return;
 
 	QImage image(QString::fromUtf8(a->skin_path.c_str()));
-	if (image.isNull())
-		return;
+	if (image.isNull()) {
+   		obs_log(LOG_WARNING, "[skin-avatar] load_skin: QImage failed to load '%s'", a->skin_path.c_str());
+    	return;
+	}
 
 	image = image.convertToFormat(QImage::Format_RGBA8888);
 	if (image.isNull() || image.width() < 64 || image.height() < 32)
@@ -379,6 +387,9 @@ void load_skin(Avatar *a)
 
 	a->skin_width = w;
 	a->skin_height = h;
+
+	obs_log(LOG_INFO, "[skin-avatar] load_skin: ok %ux%u (slim=%d)", w, h, (int)a->detected_slim);
+	
 	a->img_loaded = true;
 }
 
@@ -2061,11 +2072,9 @@ void draw_scene(Avatar *a)
 		cur_ti = &ti;
 	};
 
-	if (a->img_loaded) {
-		gs_effect_set_texture(img_p, a->skin_texture);
-		gs_effect_set_next_sampler(img_p, a->sampler);
-		while (gs_effect_loop(eff, "Draw")) parts(0);
-	}
+	gs_effect_set_texture(img_p, a->skin_texture);
+	gs_effect_set_next_sampler(img_p, a->sampler);
+	while (gs_effect_loop(eff, "Draw")) parts(0);
 
 	gs_effect_t *solid = obs_get_base_effect(OBS_EFFECT_SOLID);
 	gs_eparam_t *cp = gs_effect_get_param_by_name(solid, "color");
