@@ -2335,7 +2335,7 @@ void draw_scene(Avatar *a)
 			}
 		}
 
-		if (a->guides) {
+				if (a->guides) {
 			if (mapOn) {
 				static const float gc[8][3] = {{1.f, 0.3f, 0.6f}, {0.3f, 0.6f, 1.f}, {1.f, 0.8f, 0.2f},
 							       {0.7f, 0.5f, 1.f}, {0.f, 1.f, 1.f}, {0.2f, 1.f, 0.4f},
@@ -2399,25 +2399,26 @@ void draw_scene(Avatar *a)
 			}
 			if (E == 4) {
 				vec4 red;
-				if ((int)(t * 4.f) % 2) vec4_set(&red, 208.f / 255.f, 32.f / 255.f, 32.f / 255.f, 1.f);
-				else vec4_set(&red, 1.f, 59.f / 255.f, 59.f / 255.f, 1.f);
-				static const char *pat[5] = {"XX.XX", "X...X", ".....", "X...X", "XX.XX"};
-				for (int y = 0; y < 5; y++)
-					for (int x = 0; x < 5; x++)
-						if (pat[y][x] == 'X')
-							rect(7.f + x, -3.f + y, 8.f + x, -2.f + y, red);
+				if ((int)(t * 4.f) % 2) vec4_set(&red, 208.f / 255.f, 32.f / 255.f, 40.f / 255.f, 1.f);
+				else vec4_set(&red, 180.f / 255.f, 20.f / 255.f, 30.f / 255.f, 1.f);
+				for (int i = 0; i < 3; i++) {
+					rect((float)(4 + i), (float)(1 + i), (float)(5 + i), (float)(2 + i), red);
+					rect((float)(4 - i), (float)(1 + i), (float)(5 - i), (float)(2 + i), red);
+					rect((float)(4 + i), (float)(3 - i), (float)(5 + i), (float)(4 - i), red);
+					rect((float)(4 - i), (float)(3 - i), (float)(5 - i), (float)(4 - i), red);
+				}
 			}
 			if (E == 5) {
-				vec4 gl, gd;
-				vec4_set(&gl, 43.f / 255.f, 27.f / 255.f, 78.f / 255.f, 1.f);
-				vec4_set(&gd, 59.f / 255.f, 42.f / 255.f, 102.f / 255.f, 1.f);
-				rect(-1.f, -1.f, 9.f, 0.f, gl);
-				rect(-1.f, 0.f, 9.f, 1.f, gl);
-				int tt2 = (int)(t * 2.f);
-				for (int c = 0; c < 8; c += 2) {
-					int len = 1 + ((c * 7 + tt2) % 3);
-					for (int i = 1; i <= len; i++)
-						rect((float)c, (float)i, (float)(c + 1), (float)(i + 1), gd);
+				vec4 dark;
+				vec4_set(&dark, 0.15f, 0.1f, 0.15f, 0.8f);
+				for (int c = 1; c < 7; c++)
+					rect((float)c, 0.f, (float)(c + 1), 1.f, dark);
+			}
+			if (E == 7) {
+				if (eb[1].ok) {
+					rect(eb[1].c0, eb[1].r0, eb[1].c1, eb[1].r1, tone);
+					float mid = (eb[1].r0 + eb[1].r1) * 0.5f;
+					rect(eb[1].c0 + 0.2f, mid - 0.15f, eb[1].c1 - 0.2f, mid + 0.15f, ecol);
 				}
 			}
 		}
@@ -2427,83 +2428,155 @@ void draw_scene(Avatar *a)
 		gs_matrix_pop();
 	}
 
-	if (a->show_outer_layer) {
+	if (a->show_outer_layer && a->img_loaded) {
 		gs_effect_set_texture(img_p, a->skin_texture);
 		gs_effect_set_next_sampler(img_p, a->sampler);
-		while (gs_effect_loop(eff, "Draw")) {
-			if (modern) {
-				parts(1);
-			} else {
-				// Legacy 64x32 skins only contain the hat/ head overlay.
-				root_in();
-				head_in();
-				box(32, 0, 8, 8, 8, 0, 4, 0, 0.5f, false, true, 0, -1);
-				gs_matrix_pop();
-				gs_matrix_pop();
-			}
-		}
+		while (gs_effect_loop(eff, "Draw"))
+			parts(1);
 	}
 
-	/* Minecraft-style cape: a 10x16x1 cuboid with the standard 64x32
-	 * cape atlas.  The rear panel uses (1,1)-(11,17), the lining uses
-	 * (12,1)-(22,17), and the narrow strips wrap the four edges. */
+	for (int slot = 0; slot < 4; slot++)
+		armor_draw(slot);
+
 	if (a->cape_enabled && a->cape_texture) {
-		gs_matrix_push();
-		root_in();
-		upper_in();
-		// Pivot at the shoulder line.  The cape's inner face sits 0.35 units
-		// behind the torso, so even the full 1-unit thickness stays outside it.
-		gs_matrix_translate3f(0.f, 24.0f, -2.35f - (a->armor_tex[1] ? 0.9f : 0.f));
-		gs_matrix_rotaa4f(1.f, 0.f, 0.f, a->cape_spring.x);
 		gs_effect_set_texture(img_p, a->cape_texture);
 		gs_effect_set_next_sampler(img_p, a->sampler);
 		while (gs_effect_loop(eff, "Draw")) {
-			const float x0 = -5.0f, x1 = 5.0f;
-			const float y0 = -16.0f, y1 = 0.0f;
-			const float z0 = -1.0f, z1 = 0.0f;
-			auto uv = [](float px, float py) {
-				return std::pair<float, float>(px / 64.0f, py / 32.0f);
-			};
-			auto face = [&](V3 a0, V3 b0, V3 c0, V3 d0,
-					float u, float v, float w, float h) {
-				auto p0 = uv(u, v), p1 = uv(u + w, v + h);
-				emit_quad(a0, b0, c0, d0, p0.first, p0.second, p1.first, p1.second);
-			};
+			root_in();
+			upper_in();
+			gs_matrix_push();
+			gs_matrix_translate3f(0.f, 24.f, -2.05f);
+			gs_matrix_rotaa4f(1.f, 0.f, 0.f, a->cape_spring.x);
+
+			const float cw = 10.f;
+			const float ch = 16.f;
 			gs_render_start(true);
-			// Outside/rear face, visible when looking at the character's back.
-			face({x0,y1,z0}, {x1,y1,z0}, {x1,y0,z0}, {x0,y0,z0}, 1.f, 1.f, 10.f, 16.f);
-			// Inside/lining face, visible if the cape swings around.
-			face({x1,y1,z1}, {x0,y1,z1}, {x0,y0,z1}, {x1,y0,z1}, 12.f, 1.f, 10.f, 16.f);
-			// Top and bottom hems.
-			face({x0,y1,z1}, {x1,y1,z1}, {x1,y1,z0}, {x0,y1,z0}, 1.f, 0.f, 10.f, 1.f);
-			face({x0,y0,z0}, {x1,y0,z0}, {x1,y0,z1}, {x0,y0,z1}, 11.f, 0.f, 10.f, 1.f);
-			// Left and right narrow edge strips.
-			face({x0,y1,z0}, {x0,y1,z1}, {x0,y0,z1}, {x0,y0,z0}, 0.f, 1.f, 1.f, 16.f);
-			face({x1,y1,z1}, {x1,y1,z0}, {x1,y0,z0}, {x1,y0,z1}, 11.f, 1.f, 1.f, 16.f);
-			gs_vertbuffer_t *cape_vb = gs_render_save();
-			if (cape_vb) {
-				gs_load_vertexbuffer(cape_vb);
+			gs_texcoord(0.f, 0.f, 0); gs_vertex3f(-cw * 0.5f, 0.f, 0.f);
+			gs_texcoord(1.f, 0.f, 0); gs_vertex3f(cw * 0.5f, 0.f, 0.f);
+			gs_texcoord(1.f, 1.f, 0); gs_vertex3f(cw * 0.5f, -ch, 0.f);
+			gs_texcoord(0.f, 0.f, 0); gs_vertex3f(-cw * 0.5f, 0.f, 0.f);
+			gs_texcoord(1.f, 1.f, 0); gs_vertex3f(cw * 0.5f, -ch, 0.f);
+			gs_texcoord(0.f, 1.f, 0); gs_vertex3f(-cw * 0.5f, -ch, 0.f);
+			gs_vertbuffer_t *vb = gs_render_save();
+			if (vb) {
+				gs_load_vertexbuffer(vb);
 				gs_draw(GS_TRIS, 0, 0);
-				gs_vertexbuffer_destroy(cape_vb);
+				gs_vertexbuffer_destroy(vb);
 			}
+			gs_matrix_pop();
+			gs_matrix_pop();
+			gs_matrix_pop();
 		}
-		gs_matrix_pop();
-		gs_matrix_pop();
-		gs_matrix_pop();
 	}
 
-	for (int slot = 0; slot < 4; ++slot)
-		if (a->armor_tex[slot]) armor_draw(slot);
-
-	/* Particles live on a camera-facing plane through the avatar's centre. */
-	gs_matrix_push();
-	gs_matrix_translate3f(0.f, 16.f - 0.5f * P.drop, 0.f);
-	gs_matrix_rotaa4f(1.f, 0.f, 0.f, -a->cam_pitch * kPi / 180.f);
-	fx_draw(a, obs_get_base_effect(OBS_EFFECT_DEFAULT));
-	gs_matrix_pop();
+	fx_draw(a, eff);
 
 	gs_matrix_pop();
 	gs_projection_pop();
+}
+
+void sa_render(void *data, gs_effect_t *)
+{
+	Avatar *a = static_cast<Avatar *>(data);
+	if (!a->img_loaded || !a->skin_texture) return;
+	if (!a->render) a->render = gs_texrender_create(GS_RGBA, GS_Z24_S8);
+
+	gs_texrender_reset(a->render);
+	if (gs_texrender_begin(a->render, a->width, a->height)) {
+		vec4 clear;
+		vec4_zero(&clear);
+		gs_clear(GS_CLEAR_COLOR | GS_CLEAR_DEPTH, &clear, 1.f, 0);
+		gs_enable_depth_test(true);
+		gs_depth_function(GS_LEQUAL);
+		gs_set_cull_mode(GS_NEITHER);
+		gs_blend_state_push();
+		gs_blend_function_separate(GS_BLEND_SRCALPHA, GS_BLEND_INVSRCALPHA, GS_BLEND_ONE, GS_BLEND_INVSRCALPHA);
+		draw_scene(a);
+		gs_blend_state_pop();
+		gs_enable_depth_test(false);
+		gs_texrender_end(a->render);
+	}
+
+	gs_texture_t *tex = gs_texrender_get_texture(a->render);
+	if (!tex) return;
+	gs_effect_t *eff = obs_get_base_effect(OBS_EFFECT_DEFAULT);
+	gs_eparam_t *p = gs_effect_get_param_by_name(eff, "image");
+	gs_effect_set_texture(p, tex);
+	gs_blend_state_push();
+	gs_blend_function(GS_BLEND_ONE, GS_BLEND_INVSRCALPHA);
+	while (gs_effect_loop(eff, "Draw"))
+		gs_draw_sprite(tex, GS_FLIP_V, a->width, a->height);
+	gs_blend_state_pop();
+}
+
+struct obs_source_info skin_avatar_info = {
+	.id = kSourceId,
+	.type = OBS_SOURCE_TYPE_INPUT,
+	.output_flags = OBS_SOURCE_VIDEO | OBS_SOURCE_CUSTOM_DRAW,
+	.get_name = sa_name,
+	.create = sa_create,
+	.destroy = sa_destroy,
+	.get_width = sa_width,
+	.get_height = sa_height,
+	.get_defaults = sa_defaults,
+	.get_properties = sa_props,
+	.update = sa_update,
+	.video_tick = sa_tick,
+	.video_render = sa_render,
+};
+
+QTimer *g_cursor_timer = nullptr;
+
+void cursor_tick()
+{
+	QPoint pos = QCursor::pos();
+	QRect area;
+	int mode = g_cursor_mode.load();
+
+	if (mode == 1) {
+		area = QRect();
+		for (QScreen *s : QGuiApplication::screens()) {
+			if (!s) continue;
+			area = area.isNull() ? s->geometry() : area.united(s->geometry());
+		}
+	} else if (mode == 2) {
+		QScreen *s = QGuiApplication::primaryScreen();
+		if (s) area = s->geometry();
+	} else {
+		QScreen *s = QGuiApplication::screenAt(pos);
+		if (!s) s = QGuiApplication::primaryScreen();
+		if (s) area = s->geometry();
+	}
+
+	if (area.width() > 0 && area.height() > 0) {
+		float nx = ((float)pos.x() - (float)area.x()) / (float)area.width() * 2.f - 1.f;
+		float ny = ((float)pos.y() - (float)area.y()) / (float)area.height() * 2.f - 1.f;
+		g_cursor_x.store(std::clamp(nx, -1.f, 1.f));
+		g_cursor_y.store(std::clamp(-ny, -1.f, 1.f));
+	}
+}
+
+} // namespace
+
+bool obs_module_load(void)
+{
+	obs_register_source(&skin_avatar_info);
+
+	g_cursor_timer = new QTimer();
+	g_cursor_timer->setInterval(16);
+	QObject::connect(g_cursor_timer, &QTimer::timeout, []() { cursor_tick(); });
+	g_cursor_timer->start();
+
+	return true;
+}
+
+void obs_module_unload(void)
+{
+	if (g_cursor_timer) {
+		g_cursor_timer->stop();
+		delete g_cursor_timer;
+		g_cursor_timer = nullptr;
+	}
 }
 
 void sa_render(void *data, gs_effect_t *)
