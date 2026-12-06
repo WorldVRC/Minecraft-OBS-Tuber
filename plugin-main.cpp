@@ -2447,6 +2447,30 @@ void sa_render(void *data, gs_effect_t *)
 {
 	Avatar *a = static_cast<Avatar *>(data);
 	if (!a->img_loaded || !a->skin_texture) return;
+	...
+	while (gs_effect_loop(eff, "Draw"))
+		gs_draw_sprite(tex, GS_FLIP_V, a->width, a->height);
+	gs_blend_state_pop();
+}
+
+struct obs_source_info skin_avatar_info = {
+	.id = kSourceId,
+	.type = OBS_SOURCE_TYPE_INPUT,
+	.output_flags = OBS_SOURCE_VIDEO | OBS_SOURCE_CUSTOM_DRAW,
+	.get_name = sa_name,
+	.create = sa_create,
+	.destroy = sa_destroy,
+	.update = sa_update,
+	.get_defaults = sa_defaults,
+	.get_properties = sa_props,
+	.get_width = sa_width,
+	.get_height = sa_height,
+	.video_tick = sa_tick,
+	.video_render = sa_render,
+};
+{
+	Avatar *a = static_cast<Avatar *>(data);
+	if (!a->img_loaded || !a->skin_texture) return;
 	if (!a->render) a->render = gs_texrender_create(GS_RGBA, GS_Z24_S8);
 
 	gs_texrender_reset(a->render);
