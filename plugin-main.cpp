@@ -51,6 +51,8 @@ std::atomic<float> g_cursor_x{0.f};
 std::atomic<float> g_cursor_y{0.f};
 std::atomic<int> g_cursor_mode{0};
 std::atomic<bool> g_mc_force{false};
+std::atomic<float> g_link_hurt{0.f};
+std::atomic<float> g_hurt_test{0.f};
 
 float rnd(float a, float b)
 {
@@ -111,6 +113,7 @@ const char *kTintEffect = R"(
 uniform float4x4 ViewProj;
 uniform texture2d image;
 uniform float4 tint = {1.0, 1.0, 1.0, 1.0};
+uniform float4 flash = {0.0, 0.0, 0.0, 0.0};
 
 sampler_state def_sampler {
 	Filter   = Point;
@@ -134,7 +137,7 @@ VertInOut VSTint(VertInOut vert_in)
 float4 PSTint(VertInOut vert_in) : TARGET
 {
 	float4 c = image.Sample(def_sampler, vert_in.uv);
-	return float4(c.rgb * tint.rgb, c.a * tint.a);
+	return float4(c.rgb * tint.rgb + flash.rgb, c.a * tint.a);
 }
 
 technique Draw
@@ -188,6 +191,7 @@ struct Avatar {
 	int pose = 0;
 	int expression = 0;
 	bool sitting = false;
+	bool link_on = false;
 
 	bool cursor_follow = false;
 	int cursor_mode = 0;
@@ -1345,6 +1349,7 @@ void sa_update(void *data, obs_data_t *s)
 	a->pose = (int)obs_data_get_int(s, "pose");
 	a->expression = (int)obs_data_get_int(s, "expression");
 	a->sitting = obs_data_get_bool(s, "sitting");
+	a->link_on = obs_data_get_bool(s, "link_on");
 
 	a->cursor_follow = obs_data_get_bool(s, "cursor_follow");
 	a->cursor_mode = (int)obs_data_get_int(s, "cursor_mode");
@@ -1472,6 +1477,7 @@ void sa_defaults(obs_data_t *s)
 	obs_data_set_default_double(s, "cape_strength", 1.0);
 	obs_data_set_default_string(s, "armor_dir", "");
 	for (int i = 0; i < 4; ++i) obs_data_set_default_int(s, kArmorKeys[i], 0);
+	obs_data_set_default_bool(s, "link_on", false);
 	obs_data_set_default_bool(s, "mc_sync", false);
 	obs_data_set_default_string(s, "mc_username", "");
 	obs_data_set_default_int(s, "mc_refresh_sec", 15);
@@ -1490,6 +1496,12 @@ bool add_audio_sources(void *param, obs_source_t *src)
 bool mc_refresh_clicked(obs_properties_t *, obs_property_t *, void *)
 {
 	g_mc_force.store(true);
+	return false;
+}
+
+bool hurt_test_clicked(obs_properties_t *, obs_property_t *, void *)
+{
+	g_hurt_test.store(1.f);
 	return false;
 }
 
@@ -1650,6 +1662,11 @@ obs_properties_t *sa_props(void *)
 		for (int m = 0; m < kArmorMatCount; ++m) obs_property_list_add_int(al, kArmorNames[m], m);
 	}
 	obs_properties_add_group(p, "armor_group", "Armor", OBS_GROUP_NORMAL, ag);
+
+	obs_properties_t *lg = obs_properties_create();
+	obs_properties_add_bool(lg, "link_on", "Link to the Minecraft mod (armor and damage flash)");
+	obs_properties_add_button(lg, "hurt_test", "Test damage flash", hurt_test_clicked);
+	obs_properties_add_group(p, "link_group", "Minecraft game link", OBS_GROUP_NORMAL, lg);
 
 	obs_properties_add_float_slider(p, "sway", "Head sway and idle motion", 0.0, 3.0, 0.05);
 	obs_properties_add_float_slider(p, "bounce", "Talk reaction", 0.0, 3.0, 0.05);
@@ -1951,10 +1968,27 @@ void draw_scene(Avatar *a)
 	};
 
 	gs_effect_t *eff = obs_get_base_effect(OBS_EFFECT_DEFAULT);
-	gs_eparam_t *img_p = gs_effect_get_param_by_name(eff, "image");
+	const float hurt = std::max(a->link_on ? g_link_hurt.load() : 0.f, g_hurt_test.load());
+	gs_effect_t *aeff = (hurt > 0.01f && a->fx_effect) ? a->fx_effect : eff;
+	const bool tinted = aeff != eff;
+	gs_eparam_t *aimg = gs_effect_get_param_by_name(aeff, "image");
+	gs_eparam_t *atint = tinted ? gs_effect_get_param_by_name(aeff, "tint") : nullptr;
+	gs_eparam_t *aflash = tinted ? gs_effect_get_param_by_name(aeff, "flash") : nullptr;
+	auto bind = [&](gs_texture_t *tx) {
+		gs_effect_set_texture(aimg, tx);
+		if (atint && aflash) {
+			const float k = std::min(0.6f, hurt * 0.6f);
+			vec4 tc, fc;
+			vec4_set(&tc, 1.f - k, 1.f - k, 1.f - k, 1.f);
+			vec4_set(&fc, k, 0.f, 0.f, 0.f);
+			gs_effect_set_vec4(atint, &tc);
+			gs_effect_set_vec4(aflash, &fc);
+		} else {
+			gs_effect_set_next_sampler(aimg, a->sampler);
+		}
+	};
 
-	gs_effect_set_texture(img_p, a->skin_texture);
-	gs_effect_set_next_sampler(img_p, a->sampler);
+	bind(a->skin_texture);
 
 	auto parts = [&](int ov) {
 		// The flat outer layer sits 0.25 units beyond the base skin.
@@ -2009,11 +2043,10 @@ void draw_scene(Avatar *a)
 		if (!tx) return;
 		const TexInfo ati = {(float)a->armor_w[slot], (float)a->armor_h[slot], (float)a->armor_w[slot] / 64.f};
 		cur_ti = &ati;
-		gs_effect_set_texture(img_p, tx);
-		gs_effect_set_next_sampler(img_p, a->sampler);
+		bind(tx);
 		const float oi = 1.0f;
 		const float li = 0.8f;
-		while (gs_effect_loop(eff, "Draw")) {
+		while (gs_effect_loop(aeff, "Draw")) {
 			root_in();
 			if (slot == 2 || slot == 3) {
 				const float inf = slot == 2 ? li : oi;
@@ -2059,7 +2092,7 @@ void draw_scene(Avatar *a)
 		cur_ti = &ti;
 	};
 
-	while (gs_effect_loop(eff, "Draw")) parts(0);
+	while (gs_effect_loop(aeff, "Draw")) parts(0);
 
 	gs_effect_t *solid = obs_get_base_effect(OBS_EFFECT_SOLID);
 	gs_eparam_t *cp = gs_effect_get_param_by_name(solid, "color");
@@ -2343,9 +2376,8 @@ void draw_scene(Avatar *a)
 	}
 
 	if (a->show_outer_layer) {
-		gs_effect_set_texture(img_p, a->skin_texture);
-		gs_effect_set_next_sampler(img_p, a->sampler);
-		while (gs_effect_loop(eff, "Draw")) {
+		bind(a->skin_texture);
+		while (gs_effect_loop(aeff, "Draw")) {
 			if (modern) {
 				parts(1);
 			} else {
@@ -2370,9 +2402,8 @@ void draw_scene(Avatar *a)
 		// behind the torso, so even the full 1-unit thickness stays outside it.
 		gs_matrix_translate3f(0.f, 24.0f, -2.35f - (a->armor_tex[1] ? 0.9f : 0.f));
 		gs_matrix_rotaa4f(1.f, 0.f, 0.f, a->cape_spring.x);
-		gs_effect_set_texture(img_p, a->cape_texture);
-		gs_effect_set_next_sampler(img_p, a->sampler);
-		while (gs_effect_loop(eff, "Draw")) {
+		bind(a->cape_texture);
+		while (gs_effect_loop(aeff, "Draw")) {
 			const float x0 = -5.0f, x1 = 5.0f;
 			const float y0 = -16.0f, y1 = 0.0f;
 			const float z0 = -1.0f, z1 = 0.0f;
@@ -2414,6 +2445,11 @@ void draw_scene(Avatar *a)
 	gs_matrix_push();
 	gs_matrix_translate3f(0.f, 16.f - 0.5f * P.drop, 0.f);
 	gs_matrix_rotaa4f(1.f, 0.f, 0.f, -a->cam_pitch * kPi / 180.f);
+	if (tinted && aflash) {
+		vec4 zero;
+		vec4_zero(&zero);
+		gs_effect_set_vec4(aflash, &zero);
+	}
 	fx_draw(a, obs_get_base_effect(OBS_EFFECT_DEFAULT));
 	gs_matrix_pop();
 
@@ -3276,6 +3312,114 @@ private:
 
 static McSync *g_mc = nullptr;
 
+class LinkReader {
+public:
+	LinkReader()
+	{
+		m_timer.setInterval(50);
+		QObject::connect(&m_timer, &QTimer::timeout, [this]() { Poll(); });
+		m_timer.start();
+	}
+
+	~LinkReader()
+	{
+		m_timer.stop();
+		g_link_hurt.store(0.f);
+	}
+
+private:
+	QTimer m_timer;
+	int m_tick = 0;
+	QStringList m_linked;
+	QHash<QString, QString> m_applied;
+
+	static int Material(const QString &item)
+	{
+		if (item.startsWith(QStringLiteral("chainmail_"))) return 1;
+		if (item.startsWith(QStringLiteral("iron_"))) return 2;
+		if (item.startsWith(QStringLiteral("golden_"))) return 3;
+		if (item.startsWith(QStringLiteral("diamond_"))) return 4;
+		if (item.startsWith(QStringLiteral("netherite_"))) return 5;
+		return 0;
+	}
+
+	void RefreshLinked()
+	{
+		struct Ctx { QStringList names; } ctx;
+		obs_enum_sources([](void *p, obs_source_t *s) -> bool {
+			auto *c = static_cast<Ctx *>(p);
+			const char *id = obs_source_get_id(s);
+			if (id && std::strcmp(id, kSourceId) == 0) {
+				const char *n = obs_source_get_name(s);
+				if (n && *n) c->names.append(QString::fromUtf8(n));
+			}
+			return true;
+		}, &ctx);
+
+		QStringList linked;
+		for (const QString &n : ctx.names) {
+			obs_source_t *src = obs_get_source_by_name(n.toUtf8().constData());
+			if (!src) continue;
+			obs_data_t *s = obs_source_get_settings(src);
+			if (obs_data_get_bool(s, "link_on")) linked.append(n);
+			obs_data_release(s);
+			obs_source_release(src);
+		}
+		m_linked = linked;
+		for (auto it = m_applied.begin(); it != m_applied.end();) {
+			if (!m_linked.contains(it.key())) it = m_applied.erase(it);
+			else ++it;
+		}
+	}
+
+	void Poll()
+	{
+		const float test = g_hurt_test.load();
+		if (test > 0.f) g_hurt_test.store(std::max(0.f, test - 0.1f));
+
+		if (m_tick++ % 20 == 0) RefreshLinked();
+		if (m_linked.isEmpty()) {
+			g_link_hurt.store(0.f);
+			return;
+		}
+
+		QFile f(QDir::homePath() + QStringLiteral("/.skin-avatar-link/state.json"));
+		if (!f.open(QIODevice::ReadOnly)) {
+			g_link_hurt.store(0.f);
+			return;
+		}
+		const QJsonObject o = QJsonDocument::fromJson(f.readAll()).object();
+		f.close();
+
+		const qint64 now = QDateTime::currentMSecsSinceEpoch();
+		const qint64 stamp = (qint64)o.value(QStringLiteral("time")).toDouble();
+		if (!o.value(QStringLiteral("in_game")).toBool() || now - stamp > 3000) {
+			g_link_hurt.store(0.f);
+			return;
+		}
+		g_link_hurt.store((float)std::clamp(o.value(QStringLiteral("hurt")).toDouble(), 0.0, 1.0));
+
+		const int mats[4] = {Material(o.value(QStringLiteral("helmet")).toString()),
+							 Material(o.value(QStringLiteral("chest")).toString()),
+							 Material(o.value(QStringLiteral("legs")).toString()),
+							 Material(o.value(QStringLiteral("boots")).toString())};
+		const QString sig = QStringLiteral("%1,%2,%3,%4").arg(mats[0]).arg(mats[1]).arg(mats[2]).arg(mats[3]);
+		for (const QString &n : m_linked) {
+			if (m_applied.value(n) == sig) continue;
+			m_applied[n] = sig;
+			obs_source_t *src = obs_get_source_by_name(n.toUtf8().constData());
+			if (!src) continue;
+			obs_data_t *s = obs_source_get_settings(src);
+			for (int i = 0; i < 4; ++i) obs_data_set_int(s, kArmorKeys[i], mats[i]);
+			obs_source_update(src, s);
+			obs_data_release(s);
+			obs_source_release(src);
+		}
+	}
+};
+
+static LinkReader *g_link = nullptr;
+
 /* ===========================================================================
  *  Module entry
  * =========================================================================== */
@@ -3301,6 +3445,7 @@ bool obs_module_load(void)
 
 	start_cursor_tracker();
 	g_mc = new McSync();
+	g_link = new LinkReader();
 
 	auto *dock = new SkinAvatarDock();
 	if (!obs_frontend_add_dock_by_id("skin_avatar_dock", "Skin Avatar", dock)) {
@@ -3314,6 +3459,8 @@ bool obs_module_load(void)
 
 void obs_module_unload(void)
 {
+	delete g_link;
+	g_link = nullptr;
 	delete g_mc;
 	g_mc = nullptr;
 	if (g_cursor_timer) {
