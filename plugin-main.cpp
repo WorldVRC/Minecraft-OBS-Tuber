@@ -30,6 +30,7 @@
 #include <cstring>
 #include <random>
 #include <string>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -47,6 +48,7 @@ constexpr const char *kSourceId = "skin_avatar";
 std::atomic<float> g_cursor_x{0.f};
 std::atomic<float> g_cursor_y{0.f};
 std::atomic<int> g_cursor_mode{0};
+std::atomic<bool> g_mc_force{false};
 
 float rnd(float a, float b)
 {
@@ -60,6 +62,7 @@ float nz(float t, float s)
 
 struct V3 { float x, y, z; };
 struct TexInfo { float w, h, k; };
+struct SceneFace { V3 p[4]; int key; };
 
 struct Spring {
 	float x = 0.f, v = 0.f;
@@ -86,6 +89,22 @@ const int kPoseCount = 14;
 const int kExprCount = 8;
 const int kViewCount = 5;
 const int kFxCount = 12;
+const int kBlockTexCount = 12;
+const int kArmorMatCount = 6;
+const int kSceneCount = 6;
+
+const char *const kArmorNames[kArmorMatCount] = {"None", "Chainmail", "Iron", "Gold", "Diamond", "Netherite"};
+const char *const kArmorFiles[kArmorMatCount] = {"", "chainmail", "iron", "gold", "diamond", "netherite"};
+const char *const kArmorKeys[4] = {"armor_helmet", "armor_chest", "armor_legs", "armor_boots"};
+const char *const kSceneNames[kSceneCount] = {"None", "Floating grass island", "Cozy room", "Nether", "The End island", "Cave"};
+const char *const kBlockFiles[kBlockTexCount] = {"grass_block_top", "grass_block_side", "dirt", "stone", "oak_planks",
+						 "netherrack", "end_stone", "cobblestone", "glowstone", "white_wool",
+						 "red_wool", "obsidian"};
+
+struct BlockType { int top, side, bottom; };
+const BlockType kBlockTypes[11] = {{0, 1, 2}, {2, 2, 2}, {3, 3, 3}, {4, 4, 4}, {5, 5, 5}, {6, 6, 6},
+				   {7, 7, 7}, {8, 8, 8}, {9, 9, 9}, {10, 10, 10}, {11, 11, 11}};
+enum { B_GRASS, B_DIRT, B_STONE, B_PLANKS, B_NETHER, B_END, B_COBBLE, B_GLOW, B_WHITE, B_RED, B_OBSIDIAN };
 
 const char *kDefaultMap = "........\n"
 			  "........\n"
@@ -222,6 +241,20 @@ struct Avatar {
 	bool fx_ready = false;
 	int fx_active = -1;
 	int fx_active_count = 0;
+
+	int armor_mat[4] = {0, 0, 0, 0};
+	std::string armor_dir;
+	gs_texture_t *armor_tex[4] = {nullptr, nullptr, nullptr, nullptr};
+	uint32_t armor_w[4] = {64, 64, 64, 64};
+	uint32_t armor_h[4] = {32, 32, 32, 32};
+
+	int scene = 0;
+	int scene_built = 0;
+	std::vector<SceneFace> scene_faces;
+	std::string block_dir;
+	gs_texture_t *block_textures[kBlockTexCount] = {};
+	bool block_file[kBlockTexCount] = {};
+	bool block_ready = false;
 
 	std::atomic<float> rms{0.f};
 	std::atomic<uint64_t> rms_time{0};
@@ -1108,6 +1141,294 @@ void fx_draw(Avatar *a, gs_effect_t *def_eff)
 	}
 }
 
+float block_hash(int x, int y, int id)
+{
+	uint32_t h = ((uint32_t)x * 73856093u) ^ ((uint32_t)y * 19349663u) ^ ((uint32_t)id * 83492791u);
+	h ^= h >> 13;
+	h *= 1274126177u;
+	h ^= h >> 16;
+	return (float)(h & 0xFFFF) / 65535.f;
+}
+
+gs_texture_t *make_block_texture(int id)
+{
+	static const float spec[kBlockTexCount][4] = {
+		{0.38f, 0.64f, 0.22f, 0.10f}, {0.38f, 0.64f, 0.22f, 0.10f}, {0.50f, 0.36f, 0.24f, 0.10f},
+		{0.50f, 0.50f, 0.50f, 0.08f}, {0.66f, 0.52f, 0.30f, 0.06f}, {0.44f, 0.18f, 0.18f, 0.10f},
+		{0.86f, 0.86f, 0.60f, 0.06f}, {0.46f, 0.46f, 0.46f, 0.14f}, {0.96f, 0.78f, 0.36f, 0.12f},
+		{0.92f, 0.92f, 0.92f, 0.03f}, {0.70f, 0.14f, 0.14f, 0.05f}, {0.08f, 0.05f, 0.14f, 0.05f}};
+	std::vector<uint8_t> px(16 * 16 * 4, 255);
+	for (int y = 0; y < 16; ++y) {
+		for (int x = 0; x < 16; ++x) {
+			float r = spec[id][0], g = spec[id][1], b = spec[id][2];
+			float v = 1.f + (block_hash(x, y, id) - 0.5f) * 2.f * spec[id][3];
+			if (id == 1 && y >= 3 && !(y == 3 && block_hash(x, 99, id) < 0.4f)) {
+				r = 0.50f; g = 0.36f; b = 0.24f;
+			}
+			if (id == 4 && (y % 4) == 3) v *= 0.8f;
+			if (id == 7) v *= 0.8f + 0.4f * block_hash(x / 4, y / 4, 50);
+			if (id == 11 && block_hash(x / 3, y / 3, 7) > 0.8f) v *= 1.8f;
+			uint8_t *o = &px[((size_t)y * 16 + x) * 4];
+			o[0] = (uint8_t)(std::clamp(r * v, 0.f, 1.f) * 255.f);
+			o[1] = (uint8_t)(std::clamp(g * v, 0.f, 1.f) * 255.f);
+			o[2] = (uint8_t)(std::clamp(b * v, 0.f, 1.f) * 255.f);
+		}
+	}
+	const uint8_t *data = px.data();
+	return gs_texture_create(16, 16, GS_RGBA, 1, &data, 0);
+}
+
+void clear_block_textures(Avatar *a)
+{
+	for (int i = 0; i < kBlockTexCount; ++i) {
+		if (a->block_textures[i]) gs_texture_destroy(a->block_textures[i]);
+		a->block_textures[i] = nullptr;
+		a->block_file[i] = false;
+	}
+	a->block_ready = false;
+}
+
+void load_block_textures(Avatar *a, const std::string &directory)
+{
+	clear_block_textures(a);
+	a->block_dir = directory;
+	for (int i = 0; i < kBlockTexCount; ++i) {
+		if (!directory.empty()) {
+			std::string path = directory;
+			if (path.back() != '/' && path.back() != '\\') path += '/';
+			path += std::string(kBlockFiles[i]) + ".png";
+			gs_texture_t *tex = gs_texture_create_from_file(path.c_str());
+			if (tex) {
+				a->block_textures[i] = tex;
+				a->block_file[i] = true;
+				continue;
+			}
+		}
+		a->block_textures[i] = make_block_texture(i);
+	}
+	a->block_ready = true;
+}
+
+gs_texture_t *make_armor_fallback(int slot, int mat)
+{
+	static const float col[kArmorMatCount][3] = {{0.f, 0.f, 0.f}, {0.62f, 0.62f, 0.68f}, {0.85f, 0.86f, 0.88f},
+												 {0.98f, 0.82f, 0.26f}, {0.28f, 0.86f, 0.82f}, {0.30f, 0.26f, 0.31f}};
+	std::vector<uint8_t> px((size_t)64 * 32 * 4, 0);
+	for (int y = 0; y < 32; ++y) {
+		for (int x = 0; x < 64; ++x) {
+			bool on = false;
+			switch (slot) {
+			case 0:
+				on = x < 32 && y < 16;
+				if (on && x >= 9 && x < 15 && y >= 11 && x != 8 && x != 15) on = false;
+				break;
+			case 1:
+				on = x >= 16 && x < 56 && y >= 16;
+				break;
+			case 2:
+				on = (x >= 16 && x < 40 && y >= 16 && y < 24) || (x < 16 && y >= 16 && y < 28);
+				break;
+			default:
+				on = (x < 16 && y >= 28) || (x >= 8 && x < 12 && y >= 16 && y < 20);
+				break;
+			}
+			if (!on) continue;
+			float v = 0.92f + 0.16f * block_hash(x, y, 40 + slot);
+			if ((y & 3) == 0) v *= 0.9f;
+			uint8_t *o = &px[((size_t)y * 64 + x) * 4];
+			o[0] = (uint8_t)(std::clamp(col[mat][0] * v, 0.f, 1.f) * 255.f);
+			o[1] = (uint8_t)(std::clamp(col[mat][1] * v, 0.f, 1.f) * 255.f);
+			o[2] = (uint8_t)(std::clamp(col[mat][2] * v, 0.f, 1.f) * 255.f);
+			o[3] = 255;
+		}
+	}
+	const uint8_t *data = px.data();
+	return gs_texture_create(64, 32, GS_RGBA, 1, &data, 0);
+}
+
+void load_armor(Avatar *a)
+{
+	for (int slot = 0; slot < 4; ++slot) {
+		if (a->armor_tex[slot]) {
+			gs_texture_destroy(a->armor_tex[slot]);
+			a->armor_tex[slot] = nullptr;
+		}
+		const int mat = a->armor_mat[slot];
+		if (mat <= 0 || mat >= kArmorMatCount) continue;
+		gs_texture_t *tex = nullptr;
+		if (!a->armor_dir.empty()) {
+			std::string base = a->armor_dir;
+			if (base.back() != '/' && base.back() != '\\') base += '/';
+			const std::string name = kArmorFiles[mat];
+			const std::string layer = slot == 2 ? "2" : "1";
+			const std::string sub = slot == 2 ? "humanoid_leggings/" : "humanoid/";
+			const std::string paths[5] = {base + name + "_layer_" + layer + ".png",
+										  base + "models/armor/" + name + "_layer_" + layer + ".png",
+										  base + sub + name + ".png",
+										  base + "equipment/" + sub + name + ".png",
+										  base + "entity/equipment/" + sub + name + ".png"};
+			for (const std::string &pth : paths) {
+				tex = gs_texture_create_from_file(pth.c_str());
+				if (tex) break;
+			}
+		}
+		if (tex) {
+			a->armor_w[slot] = gs_texture_get_width(tex);
+			a->armor_h[slot] = gs_texture_get_height(tex);
+		} else {
+			tex = make_armor_fallback(slot, mat);
+			a->armor_w[slot] = 64;
+			a->armor_h[slot] = 32;
+		}
+		a->armor_tex[slot] = tex;
+	}
+}
+
+void build_scene(Avatar *a)
+{
+	a->scene_built = a->scene;
+	a->scene_faces.clear();
+	std::unordered_map<int, int> g;
+	auto enc = [](int x, int y, int z) { return ((x + 32) << 16) | ((y + 32) << 8) | (z + 32); };
+	auto put = [&](int x, int y, int z, int type) { g[enc(x, y, z)] = type; };
+	auto fill = [&](int x0, int x1, int y0, int y1, int z0, int z1, int type) {
+		for (int x = x0; x <= x1; ++x)
+			for (int y = y0; y <= y1; ++y)
+				for (int z = z0; z <= z1; ++z) put(x, y, z, type);
+	};
+
+	switch (a->scene) {
+	case 1:
+		fill(-3, 3, 0, 0, -3, 3, B_GRASS);
+		fill(-3, 3, -1, -1, -3, 3, B_DIRT);
+		fill(-2, 2, -2, -2, -2, 2, B_DIRT);
+		fill(-1, 1, -3, -3, -1, 1, B_STONE);
+		put(0, -4, 0, B_STONE);
+		put(-3, 1, -3, B_GRASS);
+		put(-2, 1, -3, B_GRASS);
+		put(-3, 1, -2, B_GRASS);
+		put(-3, 2, -3, B_GRASS);
+		break;
+	case 2:
+		fill(-3, 2, 0, 0, -3, 2, B_PLANKS);
+		fill(-1, 1, 0, 0, -1, 1, B_RED);
+		fill(-3, 2, 1, 3, -3, -3, B_WHITE);
+		fill(-3, -3, 1, 3, -2, 2, B_WHITE);
+		fill(-3, 2, 4, 4, -3, -3, B_PLANKS);
+		fill(-3, -3, 4, 4, -2, 2, B_PLANKS);
+		put(0, 3, -3, B_GLOW);
+		put(-3, 3, 0, B_GLOW);
+		g.erase(enc(1, 2, -3));
+		g.erase(enc(2, 2, -3));
+		break;
+	case 3:
+		fill(-3, 3, -1, 0, -3, 3, B_NETHER);
+		fill(-3, 3, 1, 2, -3, -3, B_NETHER);
+		put(-3, 3, -3, B_NETHER);
+		put(3, 3, -3, B_NETHER);
+		fill(-3, -3, 1, 1, -2, 0, B_NETHER);
+		put(-1, 2, -3, B_GLOW);
+		put(2, 2, -3, B_GLOW);
+		put(3, 1, 2, B_OBSIDIAN);
+		put(3, 2, 2, B_OBSIDIAN);
+		break;
+	case 4:
+		for (int x = -3; x <= 3; ++x) {
+			for (int z = -3; z <= 3; ++z) {
+				const int d = std::abs(x) + std::abs(z);
+				for (int y = 0; y >= -4; --y)
+					if (d <= 4 + y) put(x, y, z, B_END);
+			}
+		}
+		fill(3, 3, 1, 5, -1, -1, B_OBSIDIAN);
+		fill(-2, -2, 1, 3, -3, -3, B_OBSIDIAN);
+		fill(-3, -3, 1, 4, 1, 1, B_OBSIDIAN);
+		break;
+	case 5:
+		fill(-3, 3, 0, 0, -3, 3, B_STONE);
+		put(1, 0, 1, B_COBBLE);
+		put(-2, 0, 2, B_COBBLE);
+		put(2, 0, -2, B_COBBLE);
+		fill(-3, 3, 1, 4, -3, -3, B_STONE);
+		fill(-3, -3, 1, 3, -2, 3, B_STONE);
+		fill(3, 3, 1, 2, -2, 0, B_COBBLE);
+		put(-2, 2, -3, B_COBBLE);
+		put(2, 3, -3, B_COBBLE);
+		put(1, 3, -3, B_GLOW);
+		put(-3, 2, 1, B_GLOW);
+		break;
+	default:
+		break;
+	}
+
+	const float S = 16.f, H = 8.f;
+	for (const auto &kv : g) {
+		const int code = kv.first;
+		const int x = ((code >> 16) & 0xFF) - 32;
+		const int y = ((code >> 8) & 0xFF) - 32;
+		const int z = (code & 0xFF) - 32;
+		const BlockType &bt = kBlockTypes[kv.second];
+		const float cx = x * S, cy = y * S - H, cz = z * S;
+		const float x0 = cx - H, x1 = cx + H, y0 = cy - H, y1 = cy + H, z0 = cz - H, z1 = cz + H;
+		auto add = [&](V3 p0, V3 p1, V3 p2, V3 p3, int tex, int lv) {
+			SceneFace f;
+			f.p[0] = p0; f.p[1] = p1; f.p[2] = p2; f.p[3] = p3;
+			f.key = tex * 4 + lv;
+			a->scene_faces.push_back(f);
+		};
+		if (!g.count(enc(x, y + 1, z))) add({x0, y1, z0}, {x1, y1, z0}, {x1, y1, z1}, {x0, y1, z1}, bt.top, 0);
+		if (!g.count(enc(x, y - 1, z))) add({x0, y0, z0}, {x1, y0, z0}, {x1, y0, z1}, {x0, y0, z1}, bt.bottom, 3);
+		if (!g.count(enc(x, y, z + 1))) add({x0, y1, z1}, {x1, y1, z1}, {x1, y0, z1}, {x0, y0, z1}, bt.side, 1);
+		if (!g.count(enc(x, y, z - 1))) add({x1, y1, z0}, {x0, y1, z0}, {x0, y0, z0}, {x1, y0, z0}, bt.side, 1);
+		if (!g.count(enc(x + 1, y, z))) add({x1, y1, z1}, {x1, y1, z0}, {x1, y0, z0}, {x1, y0, z1}, bt.side, 2);
+		if (!g.count(enc(x - 1, y, z))) add({x0, y1, z0}, {x0, y1, z1}, {x0, y0, z1}, {x0, y0, z0}, bt.side, 2);
+	}
+}
+
+void scene_draw(Avatar *a, gs_effect_t *def_eff)
+{
+	if (a->scene_faces.empty() || !a->block_ready) return;
+	gs_effect_t *eff = a->fx_effect ? a->fx_effect : def_eff;
+	gs_eparam_t *img = gs_effect_get_param_by_name(eff, "image");
+	gs_eparam_t *tintp = a->fx_effect ? gs_effect_get_param_by_name(eff, "tint") : nullptr;
+	static const float shade[4] = {1.f, 0.8f, 0.6f, 0.5f};
+
+	for (int tex = 0; tex < kBlockTexCount; ++tex) {
+		gs_texture_t *tx = a->block_textures[tex];
+		if (!tx) continue;
+		for (int lv = 0; lv < 4; ++lv) {
+			const int key = tex * 4 + lv;
+			bool any = false;
+			for (const SceneFace &f : a->scene_faces)
+				if (f.key == key) { any = true; break; }
+			if (!any) continue;
+
+			while (gs_effect_loop(eff, "Draw")) {
+				gs_effect_set_texture(img, tx);
+				if (tintp) {
+					const float s = shade[lv];
+					vec4 tc;
+					if (tex == 0 && a->block_file[0]) vec4_set(&tc, s * 0.56f, s * 0.74f, s * 0.35f, 1.f);
+					else vec4_set(&tc, s, s, s, 1.f);
+					gs_effect_set_vec4(tintp, &tc);
+				} else {
+					gs_effect_set_next_sampler(img, a->sampler);
+				}
+				gs_effect_update_params(eff);
+				gs_render_start(true);
+				for (const SceneFace &f : a->scene_faces)
+					if (f.key == key) emit_quad(f.p[0], f.p[1], f.p[2], f.p[3], 0.f, 0.f, 1.f, 1.f);
+				gs_vertbuffer_t *vb = gs_render_save();
+				if (vb) {
+					gs_load_vertexbuffer(vb);
+					gs_draw(GS_TRIS, 0, 0);
+					gs_vertexbuffer_destroy(vb);
+				}
+			}
+		}
+	}
+}
+
 Pose pose_target(int idx, float t)
 {
 	Pose p;
@@ -1283,6 +1604,28 @@ void sa_update(void *data, obs_data_t *s)
 	a->fx_size = (float)obs_data_get_double(s, "fx_size");
 	a->fx_wind = (float)obs_data_get_double(s, "fx_wind");
 
+	std::string block_dir = obs_data_get_string(s, "block_dir");
+	if (block_dir != a->block_dir || !a->block_ready) {
+		obs_enter_graphics();
+		load_block_textures(a, block_dir);
+		obs_leave_graphics();
+	}
+	a->scene = (int)obs_data_get_int(s, "scene");
+
+	std::string armor_dir = obs_data_get_string(s, "armor_dir");
+	bool armor_changed = armor_dir != a->armor_dir;
+	for (int i = 0; i < 4; ++i) {
+		int m = (int)obs_data_get_int(s, kArmorKeys[i]);
+		if (m != a->armor_mat[i]) armor_changed = true;
+		a->armor_mat[i] = m;
+	}
+	if (armor_changed) {
+		a->armor_dir = armor_dir;
+		obs_enter_graphics();
+		load_armor(a);
+		obs_leave_graphics();
+	}
+
 	a->show_outer_layer = obs_data_get_bool(s, "show_outer_layer");
 	a->skin_layers = obs_data_get_bool(s, "skin_layers");
 	a->layer_depth = (float)obs_data_get_double(s, "layer_depth");
@@ -1355,6 +1698,14 @@ void sa_defaults(obs_data_t *s)
 	obs_data_set_default_string(s, "cape_path", "");
 	obs_data_set_default_bool(s, "cape_enabled", true);
 	obs_data_set_default_double(s, "cape_strength", 1.0);
+	obs_data_set_default_int(s, "scene", 0);
+	obs_data_set_default_string(s, "block_dir", "");
+	obs_data_set_default_string(s, "armor_dir", "");
+	for (int i = 0; i < 4; ++i) obs_data_set_default_int(s, kArmorKeys[i], 0);
+	obs_data_set_default_bool(s, "mc_sync", false);
+	obs_data_set_default_string(s, "mc_username", "");
+	obs_data_set_default_double(s, "mc_refresh_min", 5.0);
+	obs_data_set_default_bool(s, "mc_cape", true);
 }
 
 bool add_audio_sources(void *param, obs_source_t *src)
@@ -1364,6 +1715,12 @@ bool add_audio_sources(void *param, obs_source_t *src)
 		obs_property_list_add_string(static_cast<obs_property_t *>(param), n, n);
 	}
 	return true;
+}
+
+bool mc_refresh_clicked(obs_properties_t *, obs_property_t *, void *)
+{
+	g_mc_force.store(true);
+	return false;
 }
 
 obs_properties_t *sa_props(void *)
@@ -1482,6 +1839,30 @@ obs_properties_t *sa_props(void *)
 	obs_properties_add_float_slider(fx, "fx_size", "Size", 0.4, 3.0, 0.05);
 	obs_properties_add_float_slider(fx, "fx_wind", "Wind", -2.0, 2.0, 0.05);
 	obs_properties_add_group(p, "fx_group", "Particles", OBS_GROUP_NORMAL, fx);
+	obs_properties_t *mc = obs_properties_create();
+	obs_properties_add_bool(mc, "mc_sync", "Sync skin from a Minecraft (Java) account");
+	obs_properties_add_text(mc, "mc_username", "Username or UUID", OBS_TEXT_DEFAULT);
+	obs_properties_add_float_slider(mc, "mc_refresh_min", "Check for a new skin every (minutes)", 1.0, 60.0, 1.0);
+	obs_properties_add_bool(mc, "mc_cape", "Also sync the cape (clears the cape if the account has none)");
+	obs_properties_add_button(mc, "mc_refresh_now", "Check now", mc_refresh_clicked);
+	obs_properties_add_group(p, "mc_group", "Minecraft account sync", OBS_GROUP_NORMAL, mc);
+
+	obs_properties_t *ag = obs_properties_create();
+	obs_properties_add_path(ag, "armor_dir", "Armor texture folder (optional)", OBS_PATH_DIRECTORY, nullptr, nullptr);
+	const char *slot_names[4] = {"Helmet", "Chestplate", "Leggings", "Boots"};
+	for (int i = 0; i < 4; ++i) {
+		obs_property_t *al = obs_properties_add_list(ag, kArmorKeys[i], slot_names[i], OBS_COMBO_TYPE_LIST,
+													 OBS_COMBO_FORMAT_INT);
+		for (int m = 0; m < kArmorMatCount; ++m) obs_property_list_add_int(al, kArmorNames[m], m);
+	}
+	obs_properties_add_group(p, "armor_group", "Armor", OBS_GROUP_NORMAL, ag);
+
+	obs_properties_t *sg = obs_properties_create();
+	obs_property_t *sl = obs_properties_add_list(sg, "scene", "Scene", OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_INT);
+	for (int i = 0; i < kSceneCount; ++i) obs_property_list_add_int(sl, kSceneNames[i], i);
+	obs_properties_add_path(sg, "block_dir", "Minecraft block texture folder (optional)", OBS_PATH_DIRECTORY, nullptr, nullptr);
+	obs_properties_add_group(p, "scene_group", "3D scene", OBS_GROUP_NORMAL, sg);
+
 	obs_properties_add_float_slider(p, "sway", "Head sway and idle motion", 0.0, 3.0, 0.05);
 	obs_properties_add_float_slider(p, "bounce", "Talk reaction", 0.0, 3.0, 0.05);
 	return p;
@@ -1574,6 +1955,9 @@ void sa_destroy(void *data)
 	if (a->skin_texture) gs_texture_destroy(a->skin_texture);
 	if (a->cape_texture) gs_texture_destroy(a->cape_texture);
 	clear_fx_textures(a);
+	clear_block_textures(a);
+	for (int i = 0; i < 4; ++i)
+		if (a->armor_tex[i]) gs_texture_destroy(a->armor_tex[i]);
 	if (a->fx_effect) gs_effect_destroy(a->fx_effect);
 	if (a->render) gs_texrender_destroy(a->render);
 	if (a->sampler) gs_samplerstate_destroy(a->sampler);
@@ -1693,6 +2077,7 @@ void sa_tick(void *data, float dt)
 	a->cape_spring.step(cape_target, 18.f, 5.5f, dt);
 
 	fx_update(a, dt);
+	if (a->scene != a->scene_built) build_scene(a);
 }
 
 struct Box { float c0 = 99.f, r0 = 99.f, c1 = -99.f, r1 = -99.f; bool ok = false; };
@@ -1754,12 +2139,14 @@ void draw_scene(Avatar *a)
 		gs_matrix_rotaa4f(0.f, 0.f, 1.f, head_roll);
 	};
 
+	const TexInfo *cur_ti = &ti;
+
 	auto box = [&](float ux, float uy, float w, float h, float d, float cx, float cy, float cz, float inf, bool mir, bool voxel, int r0, int rn) {
 		gs_render_start(true);
 		if (voxel && a->skin_layers)
-			emit_voxel_box(ti, a->overlay_alpha, ux, uy, w, h, d, {cx, cy, cz}, inf, a->layer_depth, mir, r0, rn);
+			emit_voxel_box(*cur_ti, a->overlay_alpha, ux, uy, w, h, d, {cx, cy, cz}, inf, a->layer_depth, mir, r0, rn);
 		else
-			emit_box(ti, ux, uy, w, h, d, {cx, cy, cz}, inf, mir, r0, rn);
+			emit_box(*cur_ti, ux, uy, w, h, d, {cx, cy, cz}, inf, mir, r0, rn);
 		gs_vertbuffer_t *vb = gs_render_save();
 		if (!vb) return;
 		gs_load_vertexbuffer(vb);
@@ -1779,6 +2166,14 @@ void draw_scene(Avatar *a)
 
 	gs_effect_t *eff = obs_get_base_effect(OBS_EFFECT_DEFAULT);
 	gs_eparam_t *img_p = gs_effect_get_param_by_name(eff, "image");
+
+	if (a->scene > 0) {
+		gs_matrix_push();
+		gs_matrix_translate3f(a->position_x * view_half_width(a) / 100.f, a->position_y * view_half_height(a) / 100.f, 0.f);
+		gs_matrix_rotaa4f(0.f, 1.f, 0.f, a->yaw_eff * kPi / 180.f);
+		scene_draw(a, eff);
+		gs_matrix_pop();
+	}
 	gs_effect_set_texture(img_p, a->skin_texture);
 	gs_effect_set_next_sampler(img_p, a->sampler);
 
@@ -1828,6 +2223,61 @@ void draw_scene(Avatar *a)
 
 		gs_matrix_pop();
 		gs_matrix_pop();
+	};
+
+	auto armor_draw = [&](int slot) {
+		gs_texture_t *tx = a->armor_tex[slot];
+		if (!tx) return;
+		const TexInfo ati = {(float)a->armor_w[slot], (float)a->armor_h[slot], (float)a->armor_w[slot] / 64.f};
+		cur_ti = &ati;
+		gs_effect_set_texture(img_p, tx);
+		gs_effect_set_next_sampler(img_p, a->sampler);
+		const float oi = 1.0f;
+		const float li = 0.8f;
+		while (gs_effect_loop(eff, "Draw")) {
+			root_in();
+			if (slot == 2 || slot == 3) {
+				const float inf = slot == 2 ? li : oi;
+				gs_matrix_push();
+				gs_matrix_translate3f(-2.f, 12.f, 0.f);
+				gs_matrix_rotaa4f(0.f, 1.f, 0.f, -P.legy);
+				gs_matrix_rotaa4f(1.f, 0.f, 0.f, P.legx + P.lsr);
+				seg(0, 16, 4, 4, inf, false, false, P.knr, 0.f);
+				gs_matrix_pop();
+
+				gs_matrix_push();
+				gs_matrix_translate3f(2.f, 12.f, 0.f);
+				gs_matrix_rotaa4f(0.f, 1.f, 0.f, P.legy);
+				gs_matrix_rotaa4f(1.f, 0.f, 0.f, P.legx + P.lsl);
+				seg(0, 16, 4, 4, inf, true, false, P.knl, 0.f);
+				gs_matrix_pop();
+			}
+			upper_in();
+			if (slot == 1 || slot == 2) box(16, 16, 8, 12, 4, 0, 18, 0, slot == 1 ? oi : li, false, false, 0, -1);
+			if (slot == 1) {
+				gs_matrix_push();
+				gs_matrix_translate3f(-4.f - aw / 2.f, 24.f, 0.f);
+				gs_matrix_rotaa4f(1.f, 0.f, 0.f, rarm);
+				gs_matrix_rotaa4f(0.f, 0.f, 1.f, P.arz + 0.03f);
+				seg(40, 16, aw, 4, oi, false, false, relbow, P.fzr);
+				gs_matrix_pop();
+
+				gs_matrix_push();
+				gs_matrix_translate3f(4.f + aw / 2.f, 24.f, 0.f);
+				gs_matrix_rotaa4f(1.f, 0.f, 0.f, larm);
+				gs_matrix_rotaa4f(0.f, 0.f, 1.f, P.alz - 0.03f);
+				seg(40, 16, aw, 4, oi, true, false, lelbow, P.fzl);
+				gs_matrix_pop();
+			}
+			if (slot == 0) {
+				head_in();
+				box(0, 0, 8, 8, 8, 0, 4, 0, oi, false, false, 0, -1);
+				gs_matrix_pop();
+			}
+			gs_matrix_pop();
+			gs_matrix_pop();
+		}
+		cur_ti = &ti;
 	};
 
 	while (gs_effect_loop(eff, "Draw")) parts(0);
@@ -2139,7 +2589,7 @@ void draw_scene(Avatar *a)
 		upper_in();
 		// Pivot at the shoulder line.  The cape's inner face sits 0.35 units
 		// behind the torso, so even the full 1-unit thickness stays outside it.
-		gs_matrix_translate3f(0.f, 24.0f, -2.35f);
+		gs_matrix_translate3f(0.f, 24.0f, -2.35f - (a->armor_tex[1] ? 0.9f : 0.f));
 		gs_matrix_rotaa4f(1.f, 0.f, 0.f, a->cape_spring.x);
 		gs_effect_set_texture(img_p, a->cape_texture);
 		gs_effect_set_next_sampler(img_p, a->sampler);
@@ -2177,6 +2627,9 @@ void draw_scene(Avatar *a)
 		gs_matrix_pop();
 		gs_matrix_pop();
 	}
+
+	for (int slot = 0; slot < 4; ++slot)
+		if (a->armor_tex[slot]) armor_draw(slot);
 
 	/* Particles live on a camera-facing plane through the avatar's centre. */
 	gs_matrix_push();
@@ -2232,6 +2685,20 @@ obs_source_info g_info;
 #include <QPainter>
 #include <QScrollArea>
 #include <functional>
+#include <QCryptographicHash>
+#include <QDateTime>
+#include <QDir>
+#include <QFile>
+#include <QHash>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QNetworkAccessManager>
+#include <QNetworkReply>
+#include <QNetworkRequest>
+#include <QRegularExpression>
+#include <QStandardPaths>
+#include <QUrl>
 
 /* ===========================================================================
  *  Dock panel  (Q_OBJECT — needs Qt's moc preprocessor)
@@ -2745,6 +3212,231 @@ static void start_cursor_tracker()
 }
 
 /* ===========================================================================
+ *  Minecraft account sync (runs on the Qt UI thread)
+ * =========================================================================== */
+struct McState {
+	qint64 last = 0;
+	bool busy = false;
+	QString user;
+	QString uuid;
+	QString skin_url;
+	QString cape_url;
+};
+
+class McSync {
+public:
+	McSync()
+	{
+		m_net.setRedirectPolicy(QNetworkRequest::NoLessSafeRedirectPolicy);
+		m_timer.setInterval(5000);
+		QObject::connect(&m_timer, &QTimer::timeout, [this]() { Tick(); });
+		m_timer.start();
+	}
+
+	~McSync() { m_timer.stop(); }
+
+private:
+	QNetworkAccessManager m_net;
+	QTimer m_timer;
+	QHash<QString, McState> m_state;
+
+	static QString ToHttps(QString u)
+	{
+		if (u.startsWith(QStringLiteral("http://"))) u.replace(0, 4, QStringLiteral("https"));
+		return u;
+	}
+
+	static QString CacheDir()
+	{
+		const QString d = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation) +
+						  QStringLiteral("/skin_avatar");
+		QDir().mkpath(d);
+		return d;
+	}
+
+	static QString SaveTexture(const QString &url, const QByteArray &png)
+	{
+		const QString file = CacheDir() + QLatin1Char('/') +
+							 QString::fromLatin1(QCryptographicHash::hash(url.toUtf8(), QCryptographicHash::Sha1).toHex()) +
+							 QStringLiteral(".png");
+		QFile f(file);
+		if (!f.open(QIODevice::WriteOnly)) return QString();
+		f.write(png);
+		f.close();
+		return file;
+	}
+
+	void Fail(const QString &name, const QString &msg)
+	{
+		m_state[name].busy = false;
+		obs_log(LOG_WARNING, "skin avatar: Minecraft sync for '%s' failed: %s", name.toUtf8().constData(),
+				msg.toUtf8().constData());
+	}
+
+	void Get(const QUrl &url, const QString &name, std::function<void(const QByteArray &)> done)
+	{
+		QNetworkRequest req(url);
+		req.setRawHeader("User-Agent", "skin-avatar-obs-plugin");
+		req.setTransferTimeout(15000);
+		QNetworkReply *r = m_net.get(req);
+		QObject::connect(r, &QNetworkReply::finished, [this, r, name, done]() {
+			const QByteArray body = r->readAll();
+			const bool ok = r->error() == QNetworkReply::NoError;
+			const QString err = r->errorString();
+			r->deleteLater();
+			if (!ok) {
+				Fail(name, err);
+				return;
+			}
+			done(body);
+		});
+	}
+
+	void Tick()
+	{
+		struct Ctx { QStringList names; } ctx;
+		obs_enum_sources([](void *p, obs_source_t *s) -> bool {
+			auto *c = static_cast<Ctx *>(p);
+			const char *id = obs_source_get_id(s);
+			if (id && std::strcmp(id, kSourceId) == 0) {
+				const char *n = obs_source_get_name(s);
+				if (n && *n) c->names.append(QString::fromUtf8(n));
+			}
+			return true;
+		}, &ctx);
+
+		const bool force = g_mc_force.exchange(false);
+		const qint64 now = QDateTime::currentSecsSinceEpoch();
+		for (const QString &n : ctx.names) {
+			McState &st = m_state[n];
+			if (st.busy) continue;
+			obs_source_t *src = obs_get_source_by_name(n.toUtf8().constData());
+			if (!src) continue;
+			obs_data_t *s = obs_source_get_settings(src);
+			const bool on = obs_data_get_bool(s, "mc_sync");
+			const QString user = QString::fromUtf8(obs_data_get_string(s, "mc_username")).trimmed();
+			const double mins = obs_data_get_double(s, "mc_refresh_min");
+			obs_data_release(s);
+			obs_source_release(src);
+			if (!on || user.isEmpty()) continue;
+
+			const bool changed = user != st.user;
+			const bool due = now - st.last >= (qint64)(std::max(1.0, mins) * 60.0);
+			if (!force && !changed && !due) continue;
+			if (changed) {
+				st.user = user;
+				st.uuid.clear();
+				st.skin_url.clear();
+				st.cape_url.clear();
+			}
+			st.busy = true;
+			st.last = now;
+			Begin(n);
+		}
+	}
+
+	void Begin(const QString &name)
+	{
+		McState &st = m_state[name];
+		QString clean = st.user;
+		clean.remove(QLatin1Char('-'));
+		static const QRegularExpression kHex(QStringLiteral("^[0-9a-fA-F]{32}$"));
+		if (kHex.match(clean).hasMatch()) {
+			st.uuid = clean.toLower();
+			FetchProfile(name);
+			return;
+		}
+		if (!st.uuid.isEmpty()) {
+			FetchProfile(name);
+			return;
+		}
+		const QUrl url(QStringLiteral("https://api.mojang.com/users/profiles/minecraft/") +
+					   QString::fromUtf8(QUrl::toPercentEncoding(st.user)));
+		Get(url, name, [this, name](const QByteArray &body) {
+			const QString id = QJsonDocument::fromJson(body).object().value(QStringLiteral("id")).toString();
+			if (id.isEmpty()) {
+				Fail(name, QStringLiteral("username not found"));
+				return;
+			}
+			m_state[name].uuid = id;
+			FetchProfile(name);
+		});
+	}
+
+	void FetchProfile(const QString &name)
+	{
+		const QUrl url(QStringLiteral("https://sessionserver.mojang.com/session/minecraft/profile/") + m_state[name].uuid);
+		Get(url, name, [this, name](const QByteArray &body) {
+			const QJsonArray props = QJsonDocument::fromJson(body).object().value(QStringLiteral("properties")).toArray();
+			QByteArray raw;
+			for (const QJsonValue &v : props) {
+				const QJsonObject p = v.toObject();
+				if (p.value(QStringLiteral("name")).toString() == QStringLiteral("textures"))
+					raw = QByteArray::fromBase64(p.value(QStringLiteral("value")).toString().toUtf8());
+			}
+			const QJsonObject tex = QJsonDocument::fromJson(raw).object().value(QStringLiteral("textures")).toObject();
+			const QJsonObject skin = tex.value(QStringLiteral("SKIN")).toObject();
+			const QString skinUrl = skin.value(QStringLiteral("url")).toString();
+			const QString capeUrl = tex.value(QStringLiteral("CAPE")).toObject().value(QStringLiteral("url")).toString();
+			const bool slim = skin.value(QStringLiteral("metadata")).toObject().value(QStringLiteral("model")).toString() ==
+							  QStringLiteral("slim");
+			if (skinUrl.isEmpty()) {
+				Fail(name, QStringLiteral("this account has no custom skin"));
+				return;
+			}
+			McState &st = m_state[name];
+			if (skinUrl == st.skin_url && capeUrl == st.cape_url) {
+				st.busy = false;
+				return;
+			}
+			Get(QUrl(ToHttps(skinUrl)), name, [this, name, skinUrl, capeUrl, slim](const QByteArray &png) {
+				QImage img;
+				if (!img.loadFromData(png)) {
+					Fail(name, QStringLiteral("skin download was not a valid image"));
+					return;
+				}
+				const QString skinFile = SaveTexture(skinUrl, png);
+				if (skinFile.isEmpty()) {
+					Fail(name, QStringLiteral("could not write the skin file"));
+					return;
+				}
+				if (capeUrl.isEmpty()) {
+					Finish(name, skinUrl, capeUrl, skinFile, QString(), slim);
+					return;
+				}
+				Get(QUrl(ToHttps(capeUrl)), name, [this, name, skinUrl, capeUrl, skinFile, slim](const QByteArray &cape) {
+					QString capeFile;
+					QImage c;
+					if (c.loadFromData(cape)) capeFile = SaveTexture(capeUrl, cape);
+					Finish(name, skinUrl, capeUrl, skinFile, capeFile, slim);
+				});
+			});
+		});
+	}
+
+	void Finish(const QString &name, const QString &skinUrl, const QString &capeUrl, const QString &skinFile,
+				const QString &capeFile, bool slim)
+	{
+		McState &st = m_state[name];
+		st.skin_url = skinUrl;
+		st.cape_url = capeUrl;
+		st.busy = false;
+		obs_source_t *src = obs_get_source_by_name(name.toUtf8().constData());
+		if (!src) return;
+		obs_data_t *s = obs_source_get_settings(src);
+		obs_data_set_string(s, "skin_path", skinFile.toUtf8().constData());
+		obs_data_set_int(s, "arm_mode", slim ? 2 : 1);
+		if (obs_data_get_bool(s, "mc_cape")) obs_data_set_string(s, "cape_path", capeFile.toUtf8().constData());
+		obs_source_update(src, s);
+		obs_data_release(s);
+		obs_source_release(src);
+		obs_log(LOG_INFO, "skin avatar: updated skin for '%s' from Minecraft account", name.toUtf8().constData());
+	}
+};
+
+static McSync *g_mc = nullptr;
+
+/* ===========================================================================
  *  Module entry
  * =========================================================================== */
 bool obs_module_load(void)
@@ -2767,6 +3459,7 @@ bool obs_module_load(void)
 	obs_register_source(&g_info);
 
 	start_cursor_tracker();
+	g_mc = new McSync();
 
 	auto *dock = new SkinAvatarDock();
 	if (!obs_frontend_add_dock_by_id("skin_avatar_dock", "Skin Avatar", dock)) {
@@ -2780,6 +3473,8 @@ bool obs_module_load(void)
 
 void obs_module_unload(void)
 {
+	delete g_mc;
+	g_mc = nullptr;
 	if (g_cursor_timer) {
 		g_cursor_timer->stop();
 		g_cursor_timer = nullptr;
