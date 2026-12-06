@@ -2556,8 +2556,6 @@ void cursor_tick()
 	}
 }
 
-} // namespace
-
 bool obs_module_load(void)
 {
 	obs_register_source(&skin_avatar_info);
