@@ -1,6 +1,7 @@
 #include <obs-module.h>
 #include <obs-frontend-api.h>
 #include <graphics/graphics.h>
+#include <graphics/matrix4.h>
 #include <graphics/image-file.h>
 #include <graphics/vec4.h>
 #include <util/platform.h>
@@ -2955,12 +2956,9 @@ void draw_scene(Avatar *a)
 
 	if (a->show_outer_layer) {
 		bind(a->skin_texture, false);
-		// Outer-layer textures contain large transparent regions. Keep depth
-		// testing enabled, but do not let transparent texels occlude later parts.
-		// OBS exposes depth-write enable/disable directly; there is no depth-state
-		// push/pop API. Disable writes for the alpha-cutout overlay pass, then
-		// restore the normal scene state explicitly below.
-		gs_enable_depth_write(false);
+		// Keep the OBS depth state unchanged for this overlay pass.
+		// Transparent outer-layer texels are handled by the skin's alpha data
+		// and the existing texture/geometry rendering path.
 		while (gs_effect_loop(cur_eff, "Draw")) {
 			if (modern) {
 				parts(1);
@@ -2973,7 +2971,6 @@ void draw_scene(Avatar *a)
 				gs_matrix_pop();
 			}
 		}
-		gs_enable_depth_write(true);
 	}
 
 	for (int slot = 0; slot < 4; ++slot)
