@@ -110,6 +110,20 @@ struct Pose {
 	float lsr, lsl, elr, ell, knr, knl, fzr, fzl;
 };
 
+struct HeldItem {
+	std::string name;
+	gs_texture_t *tex = nullptr;
+	gs_texture_t *top = nullptr;
+	gs_texture_t *bottom = nullptr;
+	std::vector<uint8_t> alpha;
+	int w = 0;
+	int h = 0;
+	int texh = 0;
+	int mode = 0;
+	float tint[3] = {1.f, 1.f, 1.f};
+	bool tint_top = false;
+};
+
 struct Particle {
 	float x, y, z, vx, vy, vz, life, maxlife, seed, size, rot, spin;
 	int ci;
@@ -125,6 +139,7 @@ const int kArmorMatCount = 6;
 const char *const kArmorNames[kArmorMatCount] = {"None", "Chainmail", "Iron", "Gold", "Diamond", "Netherite"};
 const char *const kArmorFiles[kArmorMatCount] = {"", "chainmail", "iron", "gold", "diamond", "netherite"};
 const char *const kArmorKeys[4] = {"armor_helmet", "armor_chest", "armor_legs", "armor_boots"};
+const char *const kFoilKeys[6] = {"foil_helmet", "foil_chest", "foil_legs", "foil_boots", "foil_main", "foil_off"};
 
 const char *kDefaultMap = "........\n"
 			  "........\n"
@@ -142,6 +157,8 @@ uniform float4x4 ViewProj;
 uniform texture2d image;
 uniform float4 tint = {1.0, 1.0, 1.0, 1.0};
 uniform float4 flash = {0.0, 0.0, 0.0, 0.0};
+uniform float glint_amount = 0.0;
+uniform float glint_time = 0.0;
 
 sampler_state def_sampler {
 	Filter   = Point;
@@ -165,7 +182,19 @@ VertInOut VSTint(VertInOut vert_in)
 float4 PSTint(VertInOut vert_in) : TARGET
 {
 	float4 c = image.Sample(def_sampler, vert_in.uv);
-	return float4(c.rgb * tint.rgb + flash.rgb, c.a * tint.a);
+	// A pair of moving diagonal bands gives the foil a Minecraft-like shimmer.
+	// Keep the effect inside the source texture alpha so transparent pixels stay clear.
+	float2 g = vert_in.uv * 8.0;
+	float sweep = frac((g.x + g.y) * 0.42 - glint_time * 0.22);
+	float band = 1.0 - smoothstep(0.025, 0.12, abs(sweep - 0.5));
+	float cross = 0.5 + 0.5 * sin((g.x - g.y * 0.65) * 5.2 + glint_time * 1.7);
+	float shimmer = saturate(band * (0.55 + 0.45 * cross));
+	float3 base_rgb = c.rgb * tint.rgb;
+	float damage = saturate(flash.r);
+	float3 hurt_rgb = float3(max(base_rgb.r, 0.92), base_rgb.g * 0.12, base_rgb.b * 0.12);
+	float3 rgb = lerp(base_rgb, hurt_rgb, damage);
+	rgb += float3(0.58, 0.30, 1.0) * shimmer * glint_amount;
+	return float4(rgb, c.a * tint.a);
 }
 
 technique Draw
@@ -271,19 +300,13 @@ struct Avatar {
 	uint32_t armor_h[4] = {32, 32, 32, 32};
 
 	bool assets_auto = false;
-	std::string held_name;
+	HeldItem held[2];
 	std::string item_dir;
-	gs_texture_t *held_tex = nullptr;
-	gs_texture_t *held_top = nullptr;
-	gs_texture_t *held_bottom = nullptr;
-	std::vector<uint8_t> held_alpha;
-	int held_w = 0;
-	int held_h = 0;
-	int held_texh = 0;
-	int held_mode = 0;
 	int held_style = 1;
-	float held_tint[3] = {1.f, 1.f, 1.f};
-	bool held_tint_top = false;
+	bool foil[6] = {false, false, false, false, false, false};
+	int light_mode = 0;
+	float light_strength = 1.f;
+	float light_angle = 0.f;
 
 	std::atomic<float> rms{0.f};
 	std::atomic<uint64_t> rms_time{0};
@@ -492,7 +515,7 @@ void emit_quad(V3 a, V3 b, V3 c, V3 d, float u0, float v0, float u1, float v1)
 }
 
 void emit_box(const TexInfo &t, float ux, float uy, float w, float h, float d, V3 c, float inf, bool mirror,
-	      int r0 = 0, int rn = -1)
+	      int r0 = 0, int rn = -1, int mask = 63)
 {
 	if (rn < 0) rn = (int)h - r0;
 	const bool top_end = r0 == 0;
@@ -513,21 +536,31 @@ void emit_box(const TexInfo &t, float ux, float uy, float w, float h, float d, V
 	};
 
 	const float row0 = uy + d + (float)r0;
-	face({x0, y1, z1}, {x1, y1, z1}, {x1, y0, z1}, {x0, y0, z1}, ux + d, row0, w, (float)rn);
-	face({x1, y1, z0}, {x0, y1, z0}, {x0, y0, z0}, {x1, y0, z0}, ux + d + w + d, row0, w, (float)rn);
-	if (top_end)
-		face({x0, y1, z0}, {x1, y1, z0}, {x1, y1, z1}, {x0, y1, z1}, ux + d, uy, w, d);
-	else
-		face({x0, y1, z0}, {x1, y1, z0}, {x1, y1, z1}, {x0, y1, z1}, ux + d, row0 + 0.5f, w, 0.f);
-	if (bot_end)
-		face({x0, y0, z0}, {x1, y0, z0}, {x1, y0, z1}, {x0, y0, z1}, ux + d + w, uy, w, d);
-	else
-		face({x0, y0, z0}, {x1, y0, z0}, {x1, y0, z1}, {x0, y0, z1}, ux + d, row0 + (float)rn - 0.5f, w, 0.f);
+	if (mask & 1)
+		face({x0, y1, z1}, {x1, y1, z1}, {x1, y0, z1}, {x0, y0, z1}, ux + d, row0, w, (float)rn);
+	if (mask & 2)
+		face({x1, y1, z0}, {x0, y1, z0}, {x0, y0, z0}, {x1, y0, z0}, ux + d + w + d, row0, w, (float)rn);
+	if (mask & 4) {
+		if (top_end)
+			face({x0, y1, z0}, {x1, y1, z0}, {x1, y1, z1}, {x0, y1, z1}, ux + d, uy, w, d);
+		else
+			face({x0, y1, z0}, {x1, y1, z0}, {x1, y1, z1}, {x0, y1, z1}, ux + d, row0 + 0.5f, w, 0.f);
+	}
+	if (mask & 8) {
+		if (bot_end)
+			face({x0, y0, z0}, {x1, y0, z0}, {x1, y0, z1}, {x0, y0, z1}, ux + d + w, uy, w, d);
+		else
+			face({x0, y0, z0}, {x1, y0, z0}, {x1, y0, z1}, {x0, y0, z1}, ux + d, row0 + (float)rn - 0.5f, w, 0.f);
+	}
 	float rx = mirror ? ux + d + w : ux;
 	float lx = mirror ? ux : ux + d + w;
-	face({x0, y1, z0}, {x0, y1, z1}, {x0, y0, z1}, {x0, y0, z0}, rx, row0, d, (float)rn);
-	face({x1, y1, z1}, {x1, y1, z0}, {x1, y0, z0}, {x1, y0, z1}, lx, row0, d, (float)rn);
+	if (mask & 16)
+		face({x0, y1, z0}, {x0, y1, z1}, {x0, y0, z1}, {x0, y0, z0}, rx, row0, d, (float)rn);
+	if (mask & 32)
+		face({x1, y1, z1}, {x1, y1, z0}, {x1, y0, z0}, {x1, y0, z1}, lx, row0, d, (float)rn);
 }
+
+static int g_emit_mask = 63;
 
 // A single visible outer-layer texel becomes a small textured voxel. All six
 // faces sample the center of the same skin texel, so its color wraps around
@@ -537,13 +570,15 @@ void emit_skin_voxel(const TexInfo &t, int px, int py, float x0, float x1,
 {
 	float u = (px + 0.5f) * t.k / t.w;
 	float v = (py + 0.5f) * t.k / t.h;
-	auto q = [&](V3 a, V3 b, V3 c, V3 d) { emit_quad(a, b, c, d, u, v, u, v); };
-	q({x0,y1,z1}, {x1,y1,z1}, {x1,y0,z1}, {x0,y0,z1});
-	q({x1,y1,z0}, {x0,y1,z0}, {x0,y0,z0}, {x1,y0,z0});
-	q({x0,y1,z0}, {x1,y1,z0}, {x1,y1,z1}, {x0,y1,z1});
-	q({x0,y0,z0}, {x1,y0,z0}, {x1,y0,z1}, {x0,y0,z1});
-	q({x0,y1,z0}, {x0,y1,z1}, {x0,y0,z1}, {x0,y0,z0});
-	q({x1,y1,z1}, {x1,y1,z0}, {x1,y0,z0}, {x1,y0,z1});
+	auto q = [&](int bit, V3 a, V3 b, V3 c, V3 d) {
+		if (g_emit_mask & bit) emit_quad(a, b, c, d, u, v, u, v);
+	};
+	q(1, {x0,y1,z1}, {x1,y1,z1}, {x1,y0,z1}, {x0,y0,z1});
+	q(2, {x1,y1,z0}, {x0,y1,z0}, {x0,y0,z0}, {x1,y0,z0});
+	q(4, {x0,y1,z0}, {x1,y1,z0}, {x1,y1,z1}, {x0,y1,z1});
+	q(8, {x0,y0,z0}, {x1,y0,z0}, {x1,y0,z1}, {x0,y0,z1});
+	q(16, {x0,y1,z0}, {x0,y1,z1}, {x0,y0,z1}, {x0,y0,z0});
+	q(32, {x1,y1,z1}, {x1,y1,z0}, {x1,y0,z0}, {x1,y0,z1});
 }
 
 
@@ -1099,7 +1134,7 @@ void textured_quad(float cx, float cy, float cz, float w, float h, float rot)
 	}
 }
 
-void fx_draw(Avatar *a, gs_effect_t *def_eff)
+void fx_draw(Avatar *a, gs_effect_t *def_eff, float zmin = -1e9f, float zmax = 1e9f)
 {
 	if (a->fx_type <= 0 || a->fx_type >= kFxCount || a->particles.empty()) return;
 	const int ty = a->fx_type;
@@ -1109,7 +1144,9 @@ void fx_draw(Avatar *a, gs_effect_t *def_eff)
 	// Far-to-near, so transparent edges never hide particles behind them.
 	std::vector<const Particle *> order;
 	order.reserve(a->particles.size());
-	for (const Particle &p : a->particles) order.push_back(&p);
+	for (const Particle &p : a->particles)
+		if (p.z >= zmin && p.z < zmax) order.push_back(&p);
+	if (order.empty()) return;
 	std::sort(order.begin(), order.end(), [](const Particle *l, const Particle *r) { return l->z < r->z; });
 
 	if (ty == 1) {
@@ -1256,17 +1293,37 @@ void load_armor(Avatar *a)
 	}
 }
 
-void clear_held(Avatar *a)
+float light_shade(const Avatar *a, const vec3 &n)
 {
-	if (a->held_tex) gs_texture_destroy(a->held_tex);
-	if (a->held_top) gs_texture_destroy(a->held_top);
-	if (a->held_bottom) gs_texture_destroy(a->held_bottom);
-	a->held_tex = a->held_top = a->held_bottom = nullptr;
-	a->held_alpha.clear();
-	a->held_w = a->held_h = a->held_texh = 0;
-	a->held_mode = 0;
-	a->held_tint[0] = a->held_tint[1] = a->held_tint[2] = 1.f;
-	a->held_tint_top = false;
+	if (a->light_mode == 0) return 1.f;
+	const float az = a->light_angle * kPi / 180.f;
+	vec3 l0, l1;
+	vec3_set(&l0, 0.3f + std::sin(az) * 0.6f, 1.0f, 0.6f * std::cos(az));
+	vec3_set(&l1, -0.5f - std::sin(az) * 0.3f, 0.4f, 0.8f);
+	vec3_norm(&l0, &l0);
+	vec3_norm(&l1, &l1);
+	const float acc = std::max(0.f, vec3_dot(&n, &l0)) + std::max(0.f, vec3_dot(&n, &l1));
+	// Minecraft mode keeps a broad ambient fill; dramatic mode has deeper
+	// shadows and a stronger key/fill contrast. Strength blends either mode
+	// back toward the unlit texture without changing its alpha.
+	const float amb = a->light_mode == 2 ? 0.24f : 0.52f;
+	const float diffuse = std::min(1.f, acc * (a->light_mode == 2 ? 0.82f : 0.68f));
+	const float sh = std::clamp(amb + (1.f - amb) * diffuse, amb, 1.f);
+	return 1.f - std::clamp(a->light_strength, 0.f, 1.f) * (1.f - sh);
+}
+
+void clear_held(Avatar *a, int slot)
+{
+	HeldItem &h = a->held[slot];
+	if (h.tex) gs_texture_destroy(h.tex);
+	if (h.top) gs_texture_destroy(h.top);
+	if (h.bottom) gs_texture_destroy(h.bottom);
+	h.tex = h.top = h.bottom = nullptr;
+	h.alpha.clear();
+	h.w = h.h = h.texh = 0;
+	h.mode = 0;
+	h.tint[0] = h.tint[1] = h.tint[2] = 1.f;
+	h.tint_top = false;
 }
 
 static bool ends_with(const std::string &s, const char *suf)
@@ -1320,14 +1377,15 @@ static HeldDisp held_disp(int mode, const std::string &n)
 	return {0.f, 0.f, 0.f, 0.f, 3.f, 1.f, 0.55f};
 }
 
-void load_held(Avatar *a)
+void load_held(Avatar *a, int slot)
 {
-	clear_held(a);
-	if (a->held_name.empty() || a->item_dir.empty()) return;
+	clear_held(a, slot);
+	HeldItem &h = a->held[slot];
+	if (h.name.empty() || a->item_dir.empty()) return;
 
 	std::string base = a->item_dir;
 	if (base.back() != '/' && base.back() != '\\') base += '/';
-	const std::string n = a->held_name;
+	const std::string n = h.name;
 
 	auto first_existing = [&](const std::vector<std::string> &paths, QImage &img) -> std::string {
 		for (const std::string &p : paths)
@@ -1360,7 +1418,7 @@ void load_held(Avatar *a)
 
 	const bool green = is_biome_green(n);
 	if (green) {
-		a->held_tint[0] = 0.47f; a->held_tint[1] = 0.74f; a->held_tint[2] = 0.27f;
+		h.tint[0] = 0.47f; h.tint[1] = 0.74f; h.tint[2] = 0.27f;
 	}
 
 	if (from_block && opaque) {
@@ -1372,50 +1430,50 @@ void load_held(Avatar *a)
 			side = first_existing({base + "block/grass_block_side.png", base + "textures/block/grass_block_side.png"}, tmp);
 			bottom = first_existing({base + "block/dirt.png", base + "textures/block/dirt.png"}, tmp);
 			if (side.empty()) side = path;
-			a->held_tint[0] = a->held_tint[1] = a->held_tint[2] = 1.f;
-			a->held_tint_top = true;
+			h.tint[0] = h.tint[1] = h.tint[2] = 1.f;
+			h.tint_top = true;
 		}
 		if (top.empty()) top = side;
 		if (bottom.empty()) bottom = top;
-		a->held_tex = gs_texture_create_from_file(side.c_str());
-		a->held_top = gs_texture_create_from_file(top.c_str());
-		a->held_bottom = gs_texture_create_from_file(bottom.c_str());
-		if (!a->held_tex || !a->held_top || !a->held_bottom) {
-			clear_held(a);
+		h.tex = gs_texture_create_from_file(side.c_str());
+		h.top = gs_texture_create_from_file(top.c_str());
+		h.bottom = gs_texture_create_from_file(bottom.c_str());
+		if (!h.tex || !h.top || !h.bottom) {
+			clear_held(a, slot);
 			return;
 		}
-		a->held_mode = 3;
+		h.mode = 3;
 		return;
 	}
 
-	a->held_tex = gs_texture_create_from_file(path.c_str());
-	if (!a->held_tex) return;
-	a->held_w = img.width();
-	a->held_h = std::min(img.height(), img.width());
-	a->held_texh = img.height();
-	a->held_alpha.assign((size_t)a->held_w * a->held_h, 0);
-	for (int y = 0; y < a->held_h; ++y)
-		for (int x = 0; x < a->held_w; ++x)
-			a->held_alpha[(size_t)y * a->held_w + x] = img.constScanLine(y)[(size_t)x * 4 + 3];
-	a->held_mode = (!from_block && is_handheld_item(n)) ? 1 : 2;
+	h.tex = gs_texture_create_from_file(path.c_str());
+	if (!h.tex) return;
+	h.w = img.width();
+	h.h = std::min(img.height(), img.width());
+	h.texh = img.height();
+	h.alpha.assign((size_t)h.w * h.h, 0);
+	for (int y = 0; y < h.h; ++y)
+		for (int x = 0; x < h.w; ++x)
+			h.alpha[(size_t)y * h.w + x] = img.constScanLine(y)[(size_t)x * 4 + 3];
+	h.mode = (!from_block && is_handheld_item(n)) ? 1 : 2;
 }
 
-void emit_item_voxels(const Avatar *a, float length, float gxf, float gyf, bool vanilla)
+void emit_item_voxels(const HeldItem &h, float length, float gxf, float gyf, bool vanilla)
 {
-	const int w = a->held_w, h = a->held_h;
-	const float us = vanilla ? 16.f / (float)w : length / (float)std::max(w, h);
-	const float gx = vanilla ? 0.f : w * gxf, gy = vanilla ? 16.f / us : h * gyf;
+	const int w = h.w, hh = h.h;
+	const float us = vanilla ? 16.f / (float)w : length / (float)std::max(w, hh);
+	const float gx = vanilla ? 0.f : w * gxf, gy = vanilla ? 16.f / us : hh * gyf;
 	const float z0 = vanilla ? 7.5f : -us * 0.5f, z1 = vanilla ? 8.5f : us * 0.5f;
 	auto solid = [&](int x, int y) {
-		return x >= 0 && y >= 0 && x < w && y < h && a->held_alpha[(size_t)y * w + x] > 8;
+		return x >= 0 && y >= 0 && x < w && y < hh && h.alpha[(size_t)y * w + x] > 8;
 	};
-	for (int py = 0; py < h; ++py) {
+	for (int py = 0; py < hh; ++py) {
 		for (int px = 0; px < w; ++px) {
 			if (!solid(px, py)) continue;
 			const float x0 = ((float)px - gx) * us, x1 = x0 + us;
 			const float y1 = (gy - (float)py) * us, y0 = y1 - us;
 			const float u = ((float)px + 0.5f) / (float)w;
-			const float v = ((float)py + 0.5f) / (float)a->held_texh;
+			const float v = ((float)py + 0.5f) / (float)h.texh;
 			auto q = [&](V3 p0, V3 p1, V3 p2, V3 p3) { emit_quad(p0, p1, p2, p3, u, v, u, v); };
 			q({x0, y1, z1}, {x1, y1, z1}, {x1, y0, z1}, {x0, y0, z1});
 			q({x1, y1, z0}, {x0, y1, z0}, {x0, y0, z0}, {x1, y0, z0});
@@ -1637,15 +1695,23 @@ void sa_update(void *data, obs_data_t *s)
 		obs_leave_graphics();
 	}
 
-	std::string held = obs_data_get_string(s, "held_item");
-	std::string item_dir = eff_dir("", assets_dir, a->assets_auto, "");
-	if (held != a->held_name || item_dir != a->item_dir) {
-		a->held_name = held;
-		a->item_dir = item_dir;
-		obs_enter_graphics();
-		load_held(a);
-		obs_leave_graphics();
+	const std::string item_dir = eff_dir("", assets_dir, a->assets_auto, "");
+	const bool item_dir_changed = item_dir != a->item_dir;
+	a->item_dir = item_dir;
+	const char *held_keys[2] = {"held_item", "held_item_off"};
+	for (int i = 0; i < 2; ++i) {
+		const std::string nm = obs_data_get_string(s, held_keys[i]);
+		if (nm != a->held[i].name || item_dir_changed) {
+			a->held[i].name = nm;
+			obs_enter_graphics();
+			load_held(a, i);
+			obs_leave_graphics();
+		}
 	}
+	for (int i = 0; i < 6; ++i) a->foil[i] = obs_data_get_bool(s, kFoilKeys[i]);
+	a->light_mode = (int)obs_data_get_int(s, "light_mode");
+	a->light_strength = (float)obs_data_get_double(s, "light_strength");
+	a->light_angle = (float)obs_data_get_double(s, "light_angle");
 
 	a->show_outer_layer = obs_data_get_bool(s, "show_outer_layer");
 	a->skin_layers = obs_data_get_bool(s, "skin_layers");
@@ -1724,6 +1790,11 @@ void sa_defaults(obs_data_t *s)
 	obs_data_set_default_bool(s, "link_on", false);
 	obs_data_set_default_string(s, "held_item", "");
 	obs_data_set_default_int(s, "held_style", 1);
+	obs_data_set_default_string(s, "held_item_off", "");
+	for (int i = 0; i < 6; ++i) obs_data_set_default_bool(s, kFoilKeys[i], false);
+	obs_data_set_default_int(s, "light_mode", 0);
+	obs_data_set_default_double(s, "light_strength", 1.0);
+	obs_data_set_default_double(s, "light_angle", 0.0);
 	obs_data_set_default_bool(s, "mc_assets_auto", false);
 	obs_data_set_default_string(s, "mc_assets_version", "");
 	obs_data_set_default_string(s, "assets_dir", "");
@@ -1921,11 +1992,21 @@ obs_properties_t *sa_props(void *)
 	obs_properties_t *lg = obs_properties_create();
 	obs_properties_add_bool(lg, "link_on", "Link to the Minecraft mod (armor and damage flash)");
 	obs_properties_add_button(lg, "hurt_test", "Test damage flash", hurt_test_clicked);
-	obs_properties_add_text(lg, "held_item", "Held item (set by the mod, or type e.g. diamond_sword)", OBS_TEXT_DEFAULT);
+	obs_properties_add_text(lg, "held_item", "Main hand item (set by the mod, or type e.g. diamond_sword)", OBS_TEXT_DEFAULT);
+	obs_properties_add_text(lg, "held_item_off", "Offhand item (set by the mod, or type e.g. shield)", OBS_TEXT_DEFAULT);
 	obs_property_t *hs = obs_properties_add_list(lg, "held_style", "Held item style", OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_INT);
 	obs_property_list_add_int(hs, "Like in game (sideways)", 1);
 	obs_property_list_add_int(hs, "Faces the camera (easier to see)", 0);
 	obs_properties_add_group(p, "link_group", "Minecraft game link", OBS_GROUP_NORMAL, lg);
+
+	obs_properties_t *lt = obs_properties_create();
+	obs_property_t *lm = obs_properties_add_list(lt, "light_mode", "Lighting", OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_INT);
+	obs_property_list_add_int(lm, "Off", 0);
+	obs_property_list_add_int(lm, "Minecraft (soft)", 1);
+	obs_property_list_add_int(lm, "Dramatic", 2);
+	obs_properties_add_float_slider(lt, "light_strength", "Strength", 0.0, 1.0, 0.05);
+	obs_properties_add_float_slider(lt, "light_angle", "Light direction (left to right)", -90.0, 90.0, 1.0);
+	obs_properties_add_group(p, "light_group", "Lighting", OBS_GROUP_NORMAL, lt);
 
 	obs_properties_t *tg = obs_properties_create();
 	obs_properties_add_bool(tg, "mc_assets_auto", "Download textures from Mojang automatically (needs internet once)");
@@ -2026,7 +2107,8 @@ void sa_destroy(void *data)
 	if (a->skin_texture) gs_texture_destroy(a->skin_texture);
 	if (a->cape_texture) gs_texture_destroy(a->cape_texture);
 	clear_fx_textures(a);
-	clear_held(a);
+	clear_held(a, 0);
+	clear_held(a, 1);
 	for (int i = 0; i < 4; ++i)
 		if (a->armor_tex[i]) gs_texture_destroy(a->armor_tex[i]);
 	if (a->fx_effect) gs_effect_destroy(a->fx_effect);
@@ -2171,7 +2253,10 @@ void draw_scene(Avatar *a)
 	float idle_arm = std::sin(t * 1.5f) * 0.03f;
 	float rarm = P.arx + a->armR.x + idle_arm;
 	float larm = P.alx + a->armL.x - idle_arm;
-	if (a->held_tex && a->held_mode != 0 && a->held_style == 1) rarm = rarm * 0.5f - kPi / 10.f;
+	if (a->held_style == 1) {
+		if (a->held[0].tex && a->held[0].mode != 0) rarm = rarm * 0.5f - kPi / 10.f;
+		if (a->held[1].tex && a->held[1].mode != 0) larm = larm * 0.5f - kPi / 10.f;
+	}
 	float relbow = P.elr - 0.06f - a->talk * 0.35f * (0.5f + 0.5f * nz(t * 2.1f, 5.f));
 	float lelbow = P.ell - 0.06f - a->talk * 0.35f * (0.5f + 0.5f * nz(t * 1.9f, 9.f));
 
@@ -2212,50 +2297,134 @@ void draw_scene(Avatar *a)
 
 	const TexInfo *cur_ti = &ti;
 
-	auto box = [&](float ux, float uy, float w, float h, float d, float cx, float cy, float cz, float inf, bool mir, bool voxel, int r0, int rn) {
-		gs_render_start(true);
-		if (voxel && a->skin_layers)
-			emit_voxel_box(*cur_ti, a->overlay_alpha, ux, uy, w, h, d, {cx, cy, cz}, inf, a->layer_depth, mir, r0, rn);
-		else
-			emit_box(*cur_ti, ux, uy, w, h, d, {cx, cy, cz}, inf, mir, r0, rn);
-		gs_vertbuffer_t *vb = gs_render_save();
-		if (!vb) return;
-		gs_load_vertexbuffer(vb);
-		gs_draw(GS_TRIS, 0, 0);
-		gs_vertexbuffer_destroy(vb);
+	gs_effect_t *eff = obs_get_base_effect(OBS_EFFECT_DEFAULT);
+	const float hurt = std::max(a->link_on ? g_link_hurt.load() : 0.f, g_hurt_test.load());
+	const float hk = std::min(0.6f, hurt * 0.6f);
+	const bool light_on = a->light_mode != 0;
+	const bool lighting = a->fx_effect && light_on;
+	gs_eparam_t *fx_img = a->fx_effect ? gs_effect_get_param_by_name(a->fx_effect, "image") : nullptr;
+	gs_eparam_t *fx_tint_p = a->fx_effect ? gs_effect_get_param_by_name(a->fx_effect, "tint") : nullptr;
+	gs_eparam_t *fx_flash_p = a->fx_effect ? gs_effect_get_param_by_name(a->fx_effect, "flash") : nullptr;
+	gs_eparam_t *fx_glint_p = a->fx_effect ? gs_effect_get_param_by_name(a->fx_effect, "glint_amount") : nullptr;
+	gs_eparam_t *fx_time_p = a->fx_effect ? gs_effect_get_param_by_name(a->fx_effect, "glint_time") : nullptr;
+	gs_effect_t *cur_eff = eff;
+	gs_eparam_t *cur_tint_p = nullptr;
+	float cur_base[3] = {1.f, 1.f, 1.f};
+
+	auto bind = [&](gs_texture_t *tx, bool foil, float r = 1.f, float g = 1.f, float b = 1.f) {
+		const bool use_fx = a->fx_effect && (hurt > 0.01f || foil || lighting);
+		if (!use_fx) {
+			cur_eff = eff;
+			cur_tint_p = nullptr;
+			gs_eparam_t *im = gs_effect_get_param_by_name(eff, "image");
+			gs_effect_set_texture(im, tx);
+			gs_effect_set_next_sampler(im, a->sampler);
+			return;
+		}
+		cur_eff = a->fx_effect;
+		cur_tint_p = fx_tint_p;
+		cur_base[0] = r * (1.f - hk);
+		cur_base[1] = g * (1.f - hk);
+		cur_base[2] = b * (1.f - hk);
+		gs_effect_set_texture(fx_img, tx);
+		vec4 tc, fc;
+		vec4_set(&tc, cur_base[0], cur_base[1], cur_base[2], 1.f);
+		vec4_set(&fc, hk, 0.f, 0.f, 0.f);
+		gs_effect_set_vec4(fx_tint_p, &tc);
+		gs_effect_set_vec4(fx_flash_p, &fc);
+		gs_effect_set_float(fx_glint_p, foil ? 0.6f : 0.f);
+		gs_effect_set_float(fx_time_p, a->t);
 	};
 
-	auto seg = [&](float ux, float uy, float w, float d, float inf, bool mir, bool voxel, float bend, float roll) {
-		box(ux, uy, w, 12.f, d, 0.f, -6.f, 0.f, inf, mir, voxel, 0, 6);
+	auto lit_dir = [&](const matrix4 &m, V3 c, V3 n, bool &back) -> float {
+		vec3 p0, p1, t0, t1, nv;
+		vec3_set(&p0, c.x, c.y, c.z);
+		vec3_set(&p1, c.x + n.x, c.y + n.y, c.z + n.z);
+		vec3_transform(&t0, &p0, &m);
+		vec3_transform(&t1, &p1, &m);
+		vec3_sub(&nv, &t1, &t0);
+		vec3_norm(&nv, &nv);
+		back = vec3_dot(&nv, &t0) >= 0.f;
+		return light_shade(a, nv);
+	};
+
+	auto box = [&](float ux, float uy, float w, float h, float d, float cx, float cy, float cz, float inf, bool mir, bool voxel, int r0, int rn, bool two_pass = false) {
+		const bool vox = voxel && a->skin_layers;
+		auto draw_mask = [&](int mask) {
+			gs_render_start(true);
+			if (vox) {
+				g_emit_mask = mask;
+				emit_voxel_box(*cur_ti, a->overlay_alpha, ux, uy, w, h, d, {cx, cy, cz}, inf, a->layer_depth, mir, r0, rn);
+				g_emit_mask = 63;
+			} else {
+				emit_box(*cur_ti, ux, uy, w, h, d, {cx, cy, cz}, inf, mir, r0, rn, mask);
+			}
+			gs_vertbuffer_t *vb = gs_render_save();
+			if (!vb) return;
+			gs_load_vertexbuffer(vb);
+			gs_draw(GS_TRIS, 0, 0);
+			gs_vertexbuffer_destroy(vb);
+		};
+		const bool shade_on = lighting && cur_tint_p;
+		const bool order_on = two_pass && !vox;
+		if (!shade_on && !order_on) {
+			draw_mask(63);
+			return;
+		}
+
+		const int rows = rn < 0 ? (int)h - r0 : rn;
+		const float hx = w * 0.5f + inf, hy = h * 0.5f + inf, hz = d * 0.5f + inf;
+		const float unit = (hy * 2.f) / h;
+		const float ytop = cy + hy - (float)r0 * unit;
+		const float ybot = cy + hy - (float)(r0 + rows) * unit;
+		const float ymid = (ytop + ybot) * 0.5f;
+		const V3 nrm[6] = {{0, 0, 1}, {0, 0, -1}, {0, 1, 0}, {0, -1, 0}, {-1, 0, 0}, {1, 0, 0}};
+		const V3 ctr[6] = {{cx, ymid, cz + hz}, {cx, ymid, cz - hz}, {cx, ytop, cz},
+						   {cx, ybot, cz},      {cx - hx, ymid, cz}, {cx + hx, ymid, cz}};
+		matrix4 m;
+		gs_matrix_get(&m);
+		bool back[6];
+		float shade[6];
+		for (int i = 0; i < 6; ++i) shade[i] = lit_dir(m, ctr[i], nrm[i], back[i]);
+
+		int order[6];
+		int n = 0;
+		for (int i = 0; i < 6; ++i)
+			if (order_on && back[i]) order[n++] = i;
+		for (int i = 0; i < 6; ++i)
+			if (!(order_on && back[i])) order[n++] = i;
+
+		for (int k = 0; k < 6; ++k) {
+			const int i = order[k];
+			if (shade_on) {
+				vec4 tc;
+				vec4_set(&tc, cur_base[0] * shade[i], cur_base[1] * shade[i], cur_base[2] * shade[i], 1.f);
+				gs_effect_set_vec4(cur_tint_p, &tc);
+				gs_effect_update_params(cur_eff);
+			}
+			draw_mask(1 << i);
+		}
+	};
+
+	auto seg = [&](float ux, float uy, float w, float d, float inf, bool mir, bool voxel, float bend, float roll, bool two_pass = false) {
+		box(ux, uy, w, 12.f, d, 0.f, -6.f, 0.f, inf, mir, voxel, 0, 6, two_pass);
 		gs_matrix_push();
 		gs_matrix_translate3f(0.f, -6.f, 0.f);
 		gs_matrix_rotaa4f(1.f, 0.f, 0.f, bend);
 		gs_matrix_rotaa4f(0.f, 0.f, 1.f, roll);
-		box(ux, uy, w, 12.f, d, 0.f, 0.f, 0.f, inf, mir, voxel, 6, 6);
+		box(ux, uy, w, 12.f, d, 0.f, 0.f, 0.f, inf, mir, voxel, 6, 6, two_pass);
 		gs_matrix_pop();
 	};
 
-	gs_effect_t *eff = obs_get_base_effect(OBS_EFFECT_DEFAULT);
-	const float hurt = std::max(a->link_on ? g_link_hurt.load() : 0.f, g_hurt_test.load());
-	gs_effect_t *aeff = (hurt > 0.01f && a->fx_effect) ? a->fx_effect : eff;
-	const bool tinted = aeff != eff;
-	gs_eparam_t *aimg = gs_effect_get_param_by_name(aeff, "image");
-	gs_eparam_t *atint = tinted ? gs_effect_get_param_by_name(aeff, "tint") : nullptr;
-	gs_eparam_t *aflash = tinted ? gs_effect_get_param_by_name(aeff, "flash") : nullptr;
-	auto bind = [&](gs_texture_t *tx) {
-		gs_effect_set_texture(aimg, tx);
-		if (atint && aflash) {
-			const float k = std::min(0.6f, hurt * 0.6f);
-			vec4 tc, fc;
-			vec4_set(&tc, 1.f - k, 1.f - k, 1.f - k, 1.f);
-			vec4_set(&fc, k, 0.f, 0.f, 0.f);
-			gs_effect_set_vec4(atint, &tc);
-			gs_effect_set_vec4(aflash, &fc);
-		} else {
-			gs_effect_set_next_sampler(aimg, a->sampler);
-		}
+	auto reset_fx_params = [&]() {
+		if (!a->fx_effect) return;
+		vec4 zero;
+		vec4_zero(&zero);
+		gs_effect_set_vec4(fx_flash_p, &zero);
+		gs_effect_set_float(fx_glint_p, 0.f);
 	};
 
+	bind(a->skin_texture, false);
 	bind(a->skin_texture);
 
 	auto parts = [&](int ov) {
@@ -2263,43 +2432,44 @@ void draw_scene(Avatar *a)
 		// Voxel mode uses the original body dimensions and its own extrusion depth.
 		float inf = (ov && !a->skin_layers) ? 0.25f : 0.f;
 		float uo = ov ? 16.f : 0.f;
+		const bool tp = ov != 0 && !a->skin_layers;
 		root_in();
 
 		gs_matrix_push();
 		gs_matrix_translate3f(-2.f, 12.f, 0.f);
 		gs_matrix_rotaa4f(0.f, 1.f, 0.f, -P.legy);
 		gs_matrix_rotaa4f(1.f, 0.f, 0.f, P.legx + P.lsr);
-		seg(0, 16 + uo, 4, 4, inf, false, ov != 0, P.knr, 0.f);
+		seg(0, 16 + uo, 4, 4, inf, false, ov != 0, P.knr, 0.f, tp);
 		gs_matrix_pop();
 
 		gs_matrix_push();
 		gs_matrix_translate3f(2.f, 12.f, 0.f);
 		gs_matrix_rotaa4f(0.f, 1.f, 0.f, P.legy);
 		gs_matrix_rotaa4f(1.f, 0.f, 0.f, P.legx + P.lsl);
-		if (modern) seg(ov ? 0 : 16, 48, 4, 4, inf, false, ov != 0, P.knl, 0.f);
-		else seg(0, 16, 4, 4, inf, true, ov != 0, P.knl, 0.f);
+		if (modern) seg(ov ? 0 : 16, 48, 4, 4, inf, false, ov != 0, P.knl, 0.f, tp);
+		else seg(0, 16, 4, 4, inf, true, ov != 0, P.knl, 0.f, tp);
 		gs_matrix_pop();
 
 		upper_in();
-		box(16, 16 + uo, 8, 12, 4, 0, 18, 0, inf, false, ov != 0, 0, -1);
+		box(16, 16 + uo, 8, 12, 4, 0, 18, 0, inf, false, ov != 0, 0, -1, tp);
 
 		gs_matrix_push();
 		gs_matrix_translate3f(-4.f - aw / 2.f, 24.f, 0.f);
 		gs_matrix_rotaa4f(1.f, 0.f, 0.f, rarm);
 		gs_matrix_rotaa4f(0.f, 0.f, 1.f, P.arz + 0.03f);
-		seg(40, 16 + uo, aw, 4, inf, false, ov != 0, relbow, P.fzr);
+		seg(40, 16 + uo, aw, 4, inf, false, ov != 0, relbow, P.fzr, tp);
 		gs_matrix_pop();
 
 		gs_matrix_push();
 		gs_matrix_translate3f(4.f + aw / 2.f, 24.f, 0.f);
 		gs_matrix_rotaa4f(1.f, 0.f, 0.f, larm);
 		gs_matrix_rotaa4f(0.f, 0.f, 1.f, P.alz - 0.03f);
-		if (modern) seg(ov ? 48 : 32, 48, aw, 4, inf, false, ov != 0, lelbow, P.fzl);
-		else seg(40, 16, aw, 4, inf, true, ov != 0, lelbow, P.fzl);
+		if (modern) seg(ov ? 48 : 32, 48, aw, 4, inf, false, ov != 0, lelbow, P.fzl, tp);
+		else seg(40, 16, aw, 4, inf, true, ov != 0, lelbow, P.fzl, tp);
 		gs_matrix_pop();
 
 		head_in();
-		box(ov ? 32 : 0, 0, 8, 8, 8, 0, 4, 0, 0.f, false, ov != 0, 0, -1);
+		box(ov ? 32 : 0, 0, 8, 8, 8, 0, 4, 0, 0.f, false, ov != 0, 0, -1, tp);
 		gs_matrix_pop();
 
 		gs_matrix_pop();
@@ -2311,10 +2481,10 @@ void draw_scene(Avatar *a)
 		if (!tx) return;
 		const TexInfo ati = {(float)a->armor_w[slot], (float)a->armor_h[slot], (float)a->armor_w[slot] / 64.f};
 		cur_ti = &ati;
-		bind(tx);
+		bind(tx, a->foil[slot]);
 		const float oi = 1.0f;
 		const float li = 0.8f;
-		while (gs_effect_loop(aeff, "Draw")) {
+		while (gs_effect_loop(cur_eff, "Draw")) {
 			root_in();
 			if (slot == 2 || slot == 3) {
 				const float inf = slot == 2 ? li : oi;
@@ -2322,36 +2492,36 @@ void draw_scene(Avatar *a)
 				gs_matrix_translate3f(-2.f, 12.f, 0.f);
 				gs_matrix_rotaa4f(0.f, 1.f, 0.f, -P.legy);
 				gs_matrix_rotaa4f(1.f, 0.f, 0.f, P.legx + P.lsr);
-				seg(0, 16, 4, 4, inf, false, false, P.knr, 0.f);
+				seg(0, 16, 4, 4, inf, false, false, P.knr, 0.f, true);
 				gs_matrix_pop();
 
 				gs_matrix_push();
 				gs_matrix_translate3f(2.f, 12.f, 0.f);
 				gs_matrix_rotaa4f(0.f, 1.f, 0.f, P.legy);
 				gs_matrix_rotaa4f(1.f, 0.f, 0.f, P.legx + P.lsl);
-				seg(0, 16, 4, 4, inf, true, false, P.knl, 0.f);
+				seg(0, 16, 4, 4, inf, true, false, P.knl, 0.f, true);
 				gs_matrix_pop();
 			}
 			upper_in();
-			if (slot == 1 || slot == 2) box(16, 16, 8, 12, 4, 0, 18, 0, slot == 1 ? oi : li, false, false, 0, -1);
+			if (slot == 1 || slot == 2) box(16, 16, 8, 12, 4, 0, 18, 0, slot == 1 ? oi : li, false, false, 0, -1, true);
 			if (slot == 1) {
 				gs_matrix_push();
 				gs_matrix_translate3f(-4.f - aw / 2.f, 24.f, 0.f);
 				gs_matrix_rotaa4f(1.f, 0.f, 0.f, rarm);
 				gs_matrix_rotaa4f(0.f, 0.f, 1.f, P.arz + 0.03f);
-				seg(40, 16, aw, 4, oi, false, false, relbow, P.fzr);
+				seg(40, 16, aw, 4, oi, false, false, relbow, P.fzr, true);
 				gs_matrix_pop();
 
 				gs_matrix_push();
 				gs_matrix_translate3f(4.f + aw / 2.f, 24.f, 0.f);
 				gs_matrix_rotaa4f(1.f, 0.f, 0.f, larm);
 				gs_matrix_rotaa4f(0.f, 0.f, 1.f, P.alz - 0.03f);
-				seg(40, 16, aw, 4, oi, true, false, lelbow, P.fzl);
+				seg(40, 16, aw, 4, oi, true, false, lelbow, P.fzl, true);
 				gs_matrix_pop();
 			}
 			if (slot == 0) {
 				head_in();
-				box(0, 0, 8, 8, 8, 0, 4, 0, oi, false, false, 0, -1);
+				box(0, 0, 8, 8, 8, 0, 4, 0, oi, false, false, 0, -1, true);
 				gs_matrix_pop();
 			}
 			gs_matrix_pop();
@@ -2361,86 +2531,70 @@ void draw_scene(Avatar *a)
 	};
 
 	auto held_draw = [&]() {
-		if (!a->held_tex || a->held_mode == 0) return;
-		gs_effect_t *heff = a->fx_effect ? a->fx_effect : eff;
-		const bool htinted = heff == a->fx_effect;
-		gs_eparam_t *himg = gs_effect_get_param_by_name(heff, "image");
-		gs_eparam_t *htint = htinted ? gs_effect_get_param_by_name(heff, "tint") : nullptr;
-		gs_eparam_t *hflash = htinted ? gs_effect_get_param_by_name(heff, "flash") : nullptr;
-		const float hk = std::min(0.6f, hurt * 0.6f);
-		auto hbind = [&](gs_texture_t *tx, float r, float g, float b) {
-			gs_effect_set_texture(himg, tx);
-			if (htint && hflash) {
-				vec4 tc, fc;
-				vec4_set(&tc, r * (1.f - hk), g * (1.f - hk), b * (1.f - hk), 1.f);
-				vec4_set(&fc, hk, 0.f, 0.f, 0.f);
-				gs_effect_set_vec4(htint, &tc);
-				gs_effect_set_vec4(hflash, &fc);
-			} else {
-				gs_effect_set_next_sampler(himg, a->sampler);
-			}
-		};
-		auto draw_mesh = [&](int cube_part) {
+		for (int slot = 0; slot < 2; ++slot) {
+			const HeldItem &hi = a->held[slot];
+			if (!hi.tex || hi.mode == 0) continue;
+			const bool left = slot == 1;
+			const float sd = left ? -1.f : 1.f;
 			const bool vanilla = a->held_style == 1;
-			gs_render_start(true);
-			if (a->held_mode == 3) emit_item_cube(cube_part, vanilla);
-			else if (a->held_mode == 1) emit_item_voxels(a, 13.6f, 0.2f, 0.8f, vanilla);
-			else emit_item_voxels(a, 8.8f, 0.5f, 0.7f, vanilla);
-			gs_vertbuffer_t *vb = gs_render_save();
-			if (vb) {
-				gs_load_vertexbuffer(vb);
-				gs_draw(GS_TRIS, 0, 0);
-				gs_vertexbuffer_destroy(vb);
-			}
-		};
-		const int parts_n = a->held_mode == 3 ? 3 : 1;
-		for (int cp = 0; cp < parts_n; ++cp) {
-			gs_texture_t *tx = cp == 1 ? a->held_top : (cp == 2 ? a->held_bottom : a->held_tex);
-			float r = a->held_tint[0], g = a->held_tint[1], b = a->held_tint[2];
-			if (a->held_mode == 3 && cp == 1 && a->held_tint_top) { r = 0.47f; g = 0.74f; b = 0.27f; }
-			hbind(tx, r, g, b);
-			while (gs_effect_loop(heff, "Draw")) {
-				root_in();
-				upper_in();
-				gs_matrix_translate3f(-4.f - aw / 2.f, 24.f, 0.f);
-				gs_matrix_rotaa4f(1.f, 0.f, 0.f, rarm);
-				gs_matrix_rotaa4f(0.f, 0.f, 1.f, P.arz + 0.03f);
-				gs_matrix_translate3f(0.f, -6.f, 0.f);
-				gs_matrix_rotaa4f(1.f, 0.f, 0.f, relbow);
-				gs_matrix_rotaa4f(0.f, 0.f, 1.f, P.fzr);
-				if (a->held_style == 1) {
-					const HeldDisp dp = held_disp(a->held_mode, a->held_name);
-					const float deg = kPi / 180.f;
-					gs_matrix_rotaa4f(1.f, 0.f, 0.f, kPi);
-					gs_matrix_translate3f(0.f, -4.f, 0.f);
-					gs_matrix_rotaa4f(1.f, 0.f, 0.f, -kPi * 0.5f);
-					gs_matrix_rotaa4f(0.f, 1.f, 0.f, kPi);
-					gs_matrix_translate3f(1.f, 2.f, -10.f);
-					gs_matrix_translate3f(dp.tx, dp.ty, dp.tz);
-					gs_matrix_rotaa4f(1.f, 0.f, 0.f, dp.rx * deg);
-					gs_matrix_rotaa4f(0.f, 1.f, 0.f, dp.ry * deg);
-					gs_matrix_rotaa4f(0.f, 0.f, 1.f, dp.rz * deg);
-					gs_matrix_scale3f(dp.s, dp.s, dp.s);
-					gs_matrix_translate3f(-8.f, -8.f, -8.f);
-				} else if (a->held_mode == 3) {
-					gs_matrix_translate3f(0.f, -3.f, 3.f);
-				} else {
-					gs_matrix_translate3f(0.f, -5.f, 1.f);
-					if (a->held_mode == 1) gs_matrix_rotaa4f(1.f, 0.f, 0.f, 0.9f);
+			const int parts_n = hi.mode == 3 ? 3 : 1;
+			for (int cp = 0; cp < parts_n; ++cp) {
+				gs_texture_t *tx = cp == 1 ? hi.top : (cp == 2 ? hi.bottom : hi.tex);
+				float r = hi.tint[0], g = hi.tint[1], b = hi.tint[2];
+				if (hi.mode == 3 && cp == 1 && hi.tint_top) { r = 0.47f; g = 0.74f; b = 0.27f; }
+				bind(tx, a->foil[4 + slot], r, g, b);
+				if (light_on && cur_tint_p) {
+					vec4 tc;
+					vec4_set(&tc, cur_base[0] * 0.9f, cur_base[1] * 0.9f, cur_base[2] * 0.9f, 1.f);
+					gs_effect_set_vec4(cur_tint_p, &tc);
 				}
-				draw_mesh(cp);
-				gs_matrix_pop();
-				gs_matrix_pop();
+				while (gs_effect_loop(cur_eff, "Draw")) {
+					root_in();
+					upper_in();
+					gs_matrix_translate3f(-sd * (4.f + aw / 2.f), 24.f, 0.f);
+					gs_matrix_rotaa4f(1.f, 0.f, 0.f, left ? larm : rarm);
+					gs_matrix_rotaa4f(0.f, 0.f, 1.f, left ? P.alz - 0.03f : P.arz + 0.03f);
+					gs_matrix_translate3f(0.f, -6.f, 0.f);
+					gs_matrix_rotaa4f(1.f, 0.f, 0.f, left ? lelbow : relbow);
+					gs_matrix_rotaa4f(0.f, 0.f, 1.f, left ? P.fzl : P.fzr);
+					if (vanilla) {
+						const HeldDisp dp = held_disp(hi.mode, hi.name);
+						const float deg = kPi / 180.f;
+						gs_matrix_rotaa4f(1.f, 0.f, 0.f, kPi);
+						gs_matrix_translate3f(0.f, -4.f, 0.f);
+						gs_matrix_rotaa4f(1.f, 0.f, 0.f, -kPi * 0.5f);
+						gs_matrix_rotaa4f(0.f, 1.f, 0.f, kPi);
+						gs_matrix_translate3f(sd * 1.f, 2.f, -10.f);
+						gs_matrix_translate3f(sd * dp.tx, dp.ty, dp.tz);
+						gs_matrix_rotaa4f(1.f, 0.f, 0.f, dp.rx * deg);
+						gs_matrix_rotaa4f(0.f, 1.f, 0.f, sd * dp.ry * deg);
+						gs_matrix_rotaa4f(0.f, 0.f, 1.f, sd * dp.rz * deg);
+						gs_matrix_scale3f(dp.s, dp.s, dp.s);
+						gs_matrix_translate3f(-8.f, -8.f, -8.f);
+					} else if (hi.mode == 3) {
+						gs_matrix_translate3f(0.f, -3.f, 3.f);
+					} else {
+						gs_matrix_translate3f(0.f, -5.f, 1.f);
+						if (hi.mode == 1) gs_matrix_rotaa4f(1.f, 0.f, 0.f, 0.9f);
+					}
+					gs_render_start(true);
+					if (hi.mode == 3) emit_item_cube(cp, vanilla);
+					else if (hi.mode == 1) emit_item_voxels(hi, 13.6f, 0.2f, 0.8f, vanilla);
+					else emit_item_voxels(hi, 8.8f, 0.5f, 0.7f, vanilla);
+					gs_vertbuffer_t *vb = gs_render_save();
+					if (vb) {
+						gs_load_vertexbuffer(vb);
+						gs_draw(GS_TRIS, 0, 0);
+						gs_vertexbuffer_destroy(vb);
+					}
+					gs_matrix_pop();
+					gs_matrix_pop();
+				}
 			}
-		}
-		if (htint && hflash) {
-			vec4 zero;
-			vec4_zero(&zero);
-			gs_effect_set_vec4(hflash, &zero);
 		}
 	};
 
-	while (gs_effect_loop(aeff, "Draw")) parts(0);
+	while (gs_effect_loop(cur_eff, "Draw")) parts(0);
 
 	gs_effect_t *solid = obs_get_base_effect(OBS_EFFECT_SOLID);
 	gs_eparam_t *cp = gs_effect_get_param_by_name(solid, "color");
@@ -2456,9 +2610,23 @@ void draw_scene(Avatar *a)
 		upper_in();
 		head_in();
 
+		float fshade = 1.f;
+		if (light_on) {
+			matrix4 hm;
+			gs_matrix_get(&hm);
+			bool hback = false;
+			fshade = lit_dir(hm, {0.f, 4.f, 4.f}, {0.f, 0.f, 1.f}, hback);
+		}
+		const float fk1 = (1.f - hk) * fshade;
+
 		int n = 0;
 		auto rectz = [&](float c0, float r0, float c1, float r1, const vec4 &col, float z) {
-			solid_rect(cp, col, -4.f + c0, 8.f - r0, -4.f + c1, 8.f - r1, z + 0.002f * n++);
+			vec4 cc = col;
+			const float face_hurt = std::clamp(hk, 0.f, 1.f);
+			cc.x = cc.x * fk1 + face_hurt * (1.f - cc.x * fk1);
+			cc.y = cc.y * fk1 * (1.f - face_hurt * 0.88f);
+			cc.z = cc.z * fk1 * (1.f - face_hurt * 0.88f);
+			solid_rect(cp, cc, -4.f + c0, 8.f - r0, -4.f + c1, 8.f - r1, z + 0.002f * n++);
 		};
 		auto rect = [&](float c0, float r0, float c1, float r1, const vec4 &col) {
 			rectz(c0, r0, c1, r1, col, 4.02f);
@@ -2723,22 +2891,6 @@ void draw_scene(Avatar *a)
 		gs_matrix_pop();
 	}
 
-	if (a->show_outer_layer) {
-		bind(a->skin_texture);
-		while (gs_effect_loop(aeff, "Draw")) {
-			if (modern) {
-				parts(1);
-			} else {
-				// Legacy 64x32 skins only contain the hat/ head overlay.
-				root_in();
-				head_in();
-				box(32, 0, 8, 8, 8, 0, 4, 0, 0.5f, false, true, 0, -1);
-				gs_matrix_pop();
-				gs_matrix_pop();
-			}
-		}
-	}
-
 	/* Minecraft-style cape: a 10x16x1 cuboid with the standard 64x32
 	 * cape atlas.  The rear panel uses (1,1)-(11,17), the lining uses
 	 * (12,1)-(22,17), and the narrow strips wrap the four edges. */
@@ -2750,8 +2902,13 @@ void draw_scene(Avatar *a)
 		// behind the torso, so even the full 1-unit thickness stays outside it.
 		gs_matrix_translate3f(0.f, 24.0f, -2.35f - (a->armor_tex[1] ? 0.9f : 0.f));
 		gs_matrix_rotaa4f(1.f, 0.f, 0.f, a->cape_spring.x);
-		bind(a->cape_texture);
-		while (gs_effect_loop(aeff, "Draw")) {
+		bind(a->cape_texture, false);
+		if (light_on && cur_tint_p) {
+			vec4 tc;
+			vec4_set(&tc, cur_base[0] * 0.9f, cur_base[1] * 0.9f, cur_base[2] * 0.9f, 1.f);
+			gs_effect_set_vec4(cur_tint_p, &tc);
+		}
+		while (gs_effect_loop(cur_eff, "Draw")) {
 			const float x0 = -5.0f, x1 = 5.0f;
 			const float y0 = -16.0f, y1 = 0.0f;
 			const float z0 = -1.0f, z1 = 0.0f;
@@ -2786,22 +2943,44 @@ void draw_scene(Avatar *a)
 		gs_matrix_pop();
 	}
 
+	auto draw_particles = [&](float zmin, float zmax) {
+		gs_matrix_push();
+		gs_matrix_translate3f(0.f, 16.f - 0.5f * P.drop, 0.f);
+		gs_matrix_rotaa4f(1.f, 0.f, 0.f, -a->cam_pitch * kPi / 180.f);
+		reset_fx_params();
+		fx_draw(a, obs_get_base_effect(OBS_EFFECT_DEFAULT), zmin, zmax);
+		gs_matrix_pop();
+	};
+
+	draw_particles(-1e9f, 0.f);
+
+	if (a->show_outer_layer) {
+		bind(a->skin_texture, false);
+		// Outer-layer textures contain large transparent regions. Keep depth
+		// testing enabled, but do not let transparent texels occlude later parts.
+		gs_depth_state_push();
+		gs_enable_depth_write(false);
+		while (gs_effect_loop(cur_eff, "Draw")) {
+			if (modern) {
+				parts(1);
+			} else {
+				// Legacy 64x32 skins only contain the hat/ head overlay.
+				root_in();
+				head_in();
+				box(32, 0, 8, 8, 8, 0, 4, 0, 0.5f, false, true, 0, -1, true);
+				gs_matrix_pop();
+				gs_matrix_pop();
+			}
+		}
+		gs_depth_state_pop();
+	}
+
 	for (int slot = 0; slot < 4; ++slot)
 		if (a->armor_tex[slot]) armor_draw(slot);
 
 	held_draw();
 
-	/* Particles live on a camera-facing plane through the avatar's centre. */
-	gs_matrix_push();
-	gs_matrix_translate3f(0.f, 16.f - 0.5f * P.drop, 0.f);
-	gs_matrix_rotaa4f(1.f, 0.f, 0.f, -a->cam_pitch * kPi / 180.f);
-	if (tinted && aflash) {
-		vec4 zero;
-		vec4_zero(&zero);
-		gs_effect_set_vec4(aflash, &zero);
-	}
-	fx_draw(a, obs_get_base_effect(OBS_EFFECT_DEFAULT));
-	gs_matrix_pop();
+	draw_particles(0.f, 1e9f);
 
 	gs_matrix_pop();
 	gs_projection_pop();
@@ -4025,7 +4204,17 @@ private:
 		}
 	}
 
-	void Apply(const QString &sig, const int mats[4], const QString &hand)
+	static QString CleanItem(const QString &raw)
+	{
+		QString out;
+		for (const QChar ch : raw)
+			if ((ch >= QLatin1Char('a') && ch <= QLatin1Char('z')) || (ch >= QLatin1Char('0') && ch <= QLatin1Char('9')) ||
+				ch == QLatin1Char('_'))
+				out.append(ch);
+		return out;
+	}
+
+	void Apply(const QString &sig, const int mats[4], const QString &hand, const QString &off, const QString &foil)
 	{
 		for (const QString &n : m_linked) {
 			if (m_applied.value(n) == sig) continue;
@@ -4035,6 +4224,8 @@ private:
 			obs_data_t *s = obs_source_get_settings(src);
 			for (int i = 0; i < 4; ++i) obs_data_set_int(s, kArmorKeys[i], mats[i]);
 			obs_data_set_string(s, "held_item", hand.toUtf8().constData());
+			obs_data_set_string(s, "held_item_off", off.toUtf8().constData());
+			for (int i = 0; i < 6; ++i) obs_data_set_bool(s, kFoilKeys[i], foil.size() > i && foil.at(i) == QLatin1Char('1'));
 			obs_source_update(src, s);
 			obs_data_release(s);
 			obs_source_release(src);
@@ -4066,7 +4257,7 @@ private:
 		if (!active) {
 			g_link_hurt.store(0.f);
 			const int none[4] = {0, 0, 0, 0};
-			Apply(QStringLiteral("off"), none, QString());
+			Apply(QStringLiteral("off"), none, QString(), QString(), QStringLiteral("000000"));
 			return;
 		}
 		g_link_hurt.store((float)std::clamp(o.value(QStringLiteral("hurt")).toDouble(), 0.0, 1.0));
@@ -4075,13 +4266,11 @@ private:
 							 Material(o.value(QStringLiteral("chest")).toString()),
 							 Material(o.value(QStringLiteral("legs")).toString()),
 							 Material(o.value(QStringLiteral("boots")).toString())};
-		QString hand;
-		for (const QChar ch : o.value(QStringLiteral("hand")).toString())
-			if ((ch >= QLatin1Char('a') && ch <= QLatin1Char('z')) || (ch >= QLatin1Char('0') && ch <= QLatin1Char('9')) ||
-				ch == QLatin1Char('_'))
-				hand.append(ch);
-		const QString sig = QStringLiteral("%1,%2,%3,%4,%5").arg(mats[0]).arg(mats[1]).arg(mats[2]).arg(mats[3]).arg(hand);
-		Apply(sig, mats, hand);
+		const QString hand = CleanItem(o.value(QStringLiteral("hand")).toString());
+		const QString off = CleanItem(o.value(QStringLiteral("offhand")).toString());
+		const QString foil = o.value(QStringLiteral("foil")).toString();
+		const QString sig = QStringLiteral("%1,%2,%3,%4,%5,%6,%7").arg(mats[0]).arg(mats[1]).arg(mats[2]).arg(mats[3]).arg(hand, off, foil);
+		Apply(sig, mats, hand, off, foil);
 	}
 };
 
