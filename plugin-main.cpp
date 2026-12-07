@@ -172,23 +172,26 @@ static V3 mat4_apply_point(const Mat4 &mat, const V3 &p)
 	return r;
 }
 
-static Mat4 build_held_item_matrix(bool tool)
+static Mat4 build_held_item_matrix(int mode)
 {
 	Mat4 m = mat4_identity();
-	if (tool) {
-		// item/handheld thirdperson_righthand: [X=0, Y=-90, Z=55]
-		m = mat4_mul(m, mat4_rotate_y(-90.f));
-		m = mat4_mul(m, mat4_rotate_z(55.f));
-		m = mat4_mul(m, mat4_rotate_x(0.f));
-	} else {
-		// item/generated thirdperson_righthand: [X=75, Y=45, Z=0]
-		m = mat4_mul(m, mat4_rotate_y(45.f));
-		m = mat4_mul(m, mat4_rotate_z(0.f));
-		m = mat4_mul(m, mat4_rotate_x(75.f));
-	}
 
-	float s = tool ? 0.85f : 0.375f;
-	m = mat4_mul(m, mat4_scale(s, s, s));
+	if (mode == 1) {
+		// item/handheld: rotation [0, -90, 55], scale 0.85
+		m = mat4_mul(m, mat4_rotate_z(55.f));
+		m = mat4_mul(m, mat4_rotate_y(-90.f));
+		m = mat4_mul(m, mat4_rotate_x(0.f));
+		m = mat4_mul(m, mat4_scale(0.85f, 0.85f, 0.85f));
+	} else if (mode == 3) {
+		// block model rendered as an item: rotation [75, 45, 0], scale 0.375
+		m = mat4_mul(m, mat4_rotate_z(0.f));
+		m = mat4_mul(m, mat4_rotate_y(45.f));
+		m = mat4_mul(m, mat4_rotate_x(75.f));
+		m = mat4_mul(m, mat4_scale(0.375f, 0.375f, 0.375f));
+	} else {
+		// item/generated: no rotation, scale 0.55
+		m = mat4_mul(m, mat4_scale(0.55f, 0.55f, 0.55f));
+	}
 
 	return m;
 }
@@ -1492,7 +1495,7 @@ void emit_item_voxels(const Avatar *a, float length, float gxf, float gyf)
 	// held_style: 0 = faces the camera, 1 = like in game. For style 1, apply
 	// the exact vanilla ItemTransform; for style 0, use identity so the item
 	// sits flat facing the hand's +Z direction (the caller controls the rest).
-	Mat4 hand = a->held_style == 1 ? build_held_item_matrix(a->held_mode == 1) : mat4_identity();
+	Mat4 hand = a->held_style == 1 ? build_held_item_matrix(a->held_mode) : mat4_identity();
 
 	const int w = a->held_w, h = a->held_h;
 	const float us = length / (float)std::max(w, h);
@@ -1525,7 +1528,7 @@ void emit_item_voxels(const Avatar *a, float length, float gxf, float gyf)
 
 void emit_item_cube(int which)
 {
-	Mat4 hand = build_held_item_matrix(false);
+	Mat4 hand = build_held_item_matrix(3);
 	auto q = [&](V3 p0, V3 p1, V3 p2, V3 p3) {
 		emit_quad(mat4_apply_point(hand, p0), mat4_apply_point(hand, p1),
 			  mat4_apply_point(hand, p2), mat4_apply_point(hand, p3),
