@@ -172,34 +172,46 @@ static V3 mat4_apply_point(const Mat4 &mat, const V3 &p)
 	return r;
 }
 
+
 static Mat4 build_held_item_matrix(int mode)
 {
 	Mat4 m = mat4_identity();
 
-	// Only rotation and scale here. Translation is handled by the arm's
-	// bone transform in draw_scene.
+	// Match Minecraft ItemTransform::apply().
+	// Matrix order: Rx * Ry * Rz * Scale.
+	// Applied to vertices: Scale, Z rotation, Y rotation, X rotation.
+
 	if (mode == 1) {
-		// item/handheld: rotation [0, -90, 55], scale 0.85
+		// item/handheld
+		// Rotation: [0, -90, 55]
+		// Scale: 0.85
+		m = mat4_mul(m, mat4_rotate_x(0.f));
 		m = mat4_mul(m, mat4_rotate_y(-90.f));
 		m = mat4_mul(m, mat4_rotate_z(55.f));
-		m = mat4_mul(m, mat4_rotate_x(0.f));
 		m = mat4_mul(m, mat4_scale(0.85f, 0.85f, 0.85f));
-	} else if (mode == 3) {
-		// block/block: rotation [75, 45, 0], scale 0.375
+	}
+	else if (mode == 3) {
+		// block/block
+		// Rotation: [75, 45, 0]
+		// Scale: 0.375
+		m = mat4_mul(m, mat4_rotate_x(75.f));
 		m = mat4_mul(m, mat4_rotate_y(45.f));
 		m = mat4_mul(m, mat4_rotate_z(0.f));
-		m = mat4_mul(m, mat4_rotate_x(75.f));
 		m = mat4_mul(m, mat4_scale(0.375f, 0.375f, 0.375f));
-	} else {
-		// item/generated: rotation [0, 0, 0], scale 0.55
+	}
+	else {
+		// item/generated
+		// Rotation: [0, 0, 0]
+		// Scale: 0.55
+		m = mat4_mul(m, mat4_rotate_x(0.f));
 		m = mat4_mul(m, mat4_rotate_y(0.f));
 		m = mat4_mul(m, mat4_rotate_z(0.f));
-		m = mat4_mul(m, mat4_rotate_x(0.f));
 		m = mat4_mul(m, mat4_scale(0.55f, 0.55f, 0.55f));
 	}
 
 	return m;
 }
+
 
 struct TexInfo { float w, h, k; };
 
