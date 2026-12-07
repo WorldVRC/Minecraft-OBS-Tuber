@@ -93,6 +93,106 @@ float nz(float t, float s)
 }
 
 struct V3 { float x, y, z; };
+
+/* ---------- held item transform (vanilla ItemTransform) ---------- */
+// Reimplements Minecraft's ItemTransform::apply for the third-person right
+// hand. Values come from the item/generated and item/handheld model parents.
+// Composition order matches vanilla: T * Rx * Ry * Rz * S (applied to a
+// point: scale, then Z, then Y, then X, then translate).
+
+struct Mat4 { float m[4][4]; };
+
+static Mat4 mat4_identity()
+{
+	Mat4 r;
+	std::memset(&r, 0, sizeof(r));
+	r.m[0][0] = r.m[1][1] = r.m[2][2] = r.m[3][3] = 1.f;
+	return r;
+}
+
+static Mat4 mat4_mul(const Mat4 &a, const Mat4 &b)
+{
+	Mat4 r;
+	for (int i = 0; i < 4; ++i)
+		for (int j = 0; j < 4; ++j) {
+			float s = 0.f;
+			for (int k = 0; k < 4; ++k) s += a.m[i][k] * b.m[k][j];
+			r.m[i][j] = s;
+		}
+	return r;
+}
+
+static Mat4 mat4_translate(float x, float y, float z)
+{
+	Mat4 r = mat4_identity();
+	r.m[0][3] = x; r.m[1][3] = y; r.m[2][3] = z;
+	return r;
+}
+
+static Mat4 mat4_rotate_x(float deg)
+{
+	Mat4 r = mat4_identity();
+	float c = std::cos(deg * kPi / 180.f), s = std::sin(deg * kPi / 180.f);
+	r.m[1][1] = c; r.m[1][2] = -s;
+	r.m[2][1] = s; r.m[2][2] = c;
+	return r;
+}
+
+static Mat4 mat4_rotate_y(float deg)
+{
+	Mat4 r = mat4_identity();
+	float c = std::cos(deg * kPi / 180.f), s = std::sin(deg * kPi / 180.f);
+	r.m[0][0] = c; r.m[0][2] = s;
+	r.m[2][0] = -s; r.m[2][2] = c;
+	return r;
+}
+
+static Mat4 mat4_rotate_z(float deg)
+{
+	Mat4 r = mat4_identity();
+	float c = std::cos(deg * kPi / 180.f), s = std::sin(deg * kPi / 180.f);
+	r.m[0][0] = c; r.m[0][1] = -s;
+	r.m[1][0] = s; r.m[1][1] = c;
+	return r;
+}
+
+static Mat4 mat4_scale(float sx, float sy, float sz)
+{
+	Mat4 r = mat4_identity();
+	r.m[0][0] = sx; r.m[1][1] = sy; r.m[2][2] = sz;
+	return r;
+}
+
+static V3 mat4_apply_point(const Mat4 &mat, const V3 &p)
+{
+	V3 r;
+	r.x = mat.m[0][0] * p.x + mat.m[0][1] * p.y + mat.m[0][2] * p.z + mat.m[0][3];
+	r.y = mat.m[1][0] * p.x + mat.m[1][1] * p.y + mat.m[1][2] * p.z + mat.m[1][3];
+	r.z = mat.m[2][0] * p.x + mat.m[2][1] * p.y + mat.m[2][2] * p.z + mat.m[2][3];
+	return r;
+}
+
+static Mat4 build_held_item_matrix(bool tool)
+{
+	Mat4 m = mat4_identity();
+	if (tool) {
+		// item/handheld thirdperson_righthand: [X=0, Y=-90, Z=55]
+		m = mat4_mul(m, mat4_rotate_y(-90.f));
+		m = mat4_mul(m, mat4_rotate_z(55.f));
+		m = mat4_mul(m, mat4_rotate_x(0.f));
+	} else {
+		// item/generated thirdperson_righthand: [X=75, Y=45, Z=0]
+		m = mat4_mul(m, mat4_rotate_y(45.f));
+		m = mat4_mul(m, mat4_rotate_z(0.f));
+		m = mat4_mul(m, mat4_rotate_x(75.f));
+	}
+
+	float s = tool ? 0.85f : 0.375f;
+	m = mat4_mul(m, mat4_scale(s, s, s));
+
+	return m;
+}
+
 struct TexInfo { float w, h, k; };
 
 struct Spring {
@@ -1389,12 +1489,22 @@ void load_held(Avatar *a)
 
 void emit_item_voxels(const Avatar *a, float length, float gxf, float gyf)
 {
+	// held_style: 0 = faces the camera, 1 = like in game. For style 1, apply
+	// the exact vanilla ItemTransform; for style 0, use identity so the item
+	// sits flat facing the hand's +Z direction (the caller controls the rest).
+	Mat4 hand = a->held_style == 1 ? build_held_item_matrix(a->held_mode == 1) : mat4_identity();
+
 	const int w = a->held_w, h = a->held_h;
 	const float us = length / (float)std::max(w, h);
 	const float gx = w * gxf, gy = h * gyf;
 	const float z0 = -us * 0.5f, z1 = us * 0.5f;
 	auto solid = [&](int x, int y) {
 		return x >= 0 && y >= 0 && x < w && y < h && a->held_alpha[(size_t)y * w + x] > 8;
+	};
+	auto q = [&](V3 p0, V3 p1, V3 p2, V3 p3, float u, float v) {
+		emit_quad(mat4_apply_point(hand, p0), mat4_apply_point(hand, p1),
+			  mat4_apply_point(hand, p2), mat4_apply_point(hand, p3),
+			  u, v, u, v);
 	};
 	for (int py = 0; py < h; ++py) {
 		for (int px = 0; px < w; ++px) {
@@ -1403,30 +1513,35 @@ void emit_item_voxels(const Avatar *a, float length, float gxf, float gyf)
 			const float y1 = (gy - (float)py) * us, y0 = y1 - us;
 			const float u = ((float)px + 0.5f) / (float)w;
 			const float v = ((float)py + 0.5f) / (float)a->held_texh;
-			auto q = [&](V3 p0, V3 p1, V3 p2, V3 p3) { emit_quad(p0, p1, p2, p3, u, v, u, v); };
-			q({x0, y1, z1}, {x1, y1, z1}, {x1, y0, z1}, {x0, y0, z1});
-			q({x1, y1, z0}, {x0, y1, z0}, {x0, y0, z0}, {x1, y0, z0});
-			if (!solid(px, py - 1)) q({x0, y1, z0}, {x1, y1, z0}, {x1, y1, z1}, {x0, y1, z1});
-			if (!solid(px, py + 1)) q({x0, y0, z0}, {x1, y0, z0}, {x1, y0, z1}, {x0, y0, z1});
-			if (!solid(px - 1, py)) q({x0, y1, z0}, {x0, y1, z1}, {x0, y0, z1}, {x0, y0, z0});
-			if (!solid(px + 1, py)) q({x1, y1, z1}, {x1, y1, z0}, {x1, y0, z0}, {x1, y0, z1});
+			q({x0, y1, z1}, {x1, y1, z1}, {x1, y0, z1}, {x0, y0, z1}, u, v);
+			q({x1, y1, z0}, {x0, y1, z0}, {x0, y0, z0}, {x1, y0, z0}, u, v);
+			if (!solid(px, py - 1)) q({x0, y1, z0}, {x1, y1, z0}, {x1, y1, z1}, {x0, y1, z1}, u, v);
+			if (!solid(px, py + 1)) q({x0, y0, z0}, {x1, y0, z0}, {x1, y0, z1}, {x0, y0, z1}, u, v);
+			if (!solid(px - 1, py)) q({x0, y1, z0}, {x0, y1, z1}, {x0, y0, z1}, {x0, y0, z0}, u, v);
+			if (!solid(px + 1, py)) q({x1, y1, z1}, {x1, y1, z0}, {x1, y0, z0}, {x1, y0, z1}, u, v);
 		}
 	}
 }
 
 void emit_item_cube(int which)
 {
+	Mat4 hand = build_held_item_matrix(false);
+	auto q = [&](V3 p0, V3 p1, V3 p2, V3 p3) {
+		emit_quad(mat4_apply_point(hand, p0), mat4_apply_point(hand, p1),
+			  mat4_apply_point(hand, p2), mat4_apply_point(hand, p3),
+			  0.f, 0.f, 1.f, 1.f);
+	};
 	const float h = 3.f;
 	const float x0 = -h, x1 = h, y0 = -h, y1 = h, z0 = -h, z1 = h;
 	if (which == 0) {
-		emit_quad({x0, y1, z1}, {x1, y1, z1}, {x1, y0, z1}, {x0, y0, z1}, 0.f, 0.f, 1.f, 1.f);
-		emit_quad({x1, y1, z0}, {x0, y1, z0}, {x0, y0, z0}, {x1, y0, z0}, 0.f, 0.f, 1.f, 1.f);
-		emit_quad({x0, y1, z0}, {x0, y1, z1}, {x0, y0, z1}, {x0, y0, z0}, 0.f, 0.f, 1.f, 1.f);
-		emit_quad({x1, y1, z1}, {x1, y1, z0}, {x1, y0, z0}, {x1, y0, z1}, 0.f, 0.f, 1.f, 1.f);
+		q({x0, y1, z1}, {x1, y1, z1}, {x1, y0, z1}, {x0, y0, z1});
+		q({x1, y1, z0}, {x0, y1, z0}, {x0, y0, z0}, {x1, y0, z0});
+		q({x0, y1, z0}, {x0, y1, z1}, {x0, y0, z1}, {x0, y0, z0});
+		q({x1, y1, z1}, {x1, y1, z0}, {x1, y0, z0}, {x1, y0, z1});
 	} else if (which == 1) {
-		emit_quad({x0, y1, z0}, {x1, y1, z0}, {x1, y1, z1}, {x0, y1, z1}, 0.f, 0.f, 1.f, 1.f);
+		q({x0, y1, z0}, {x1, y1, z0}, {x1, y1, z1}, {x0, y1, z1});
 	} else {
-		emit_quad({x0, y0, z0}, {x1, y0, z0}, {x1, y0, z1}, {x0, y0, z1}, 0.f, 0.f, 1.f, 1.f);
+		q({x0, y0, z0}, {x1, y0, z0}, {x1, y0, z1}, {x0, y0, z1});
 	}
 }
 
@@ -2393,15 +2508,20 @@ void draw_scene(Avatar *a)
 				gs_matrix_translate3f(0.f, -6.f, 0.f);
 				gs_matrix_rotaa4f(1.f, 0.f, 0.f, relbow);
 				gs_matrix_rotaa4f(0.f, 0.f, 1.f, P.fzr);
-				if (a->held_mode == 3) {
-					gs_matrix_translate3f(0.f, -3.f, 3.f);
+
+				if (a->held_style == 1) {
+    				if (a->held_mode == 3)
+        				gs_matrix_translate3f(0.f, -3.f, 3.f);
+    				else
+        				gs_matrix_translate3f(0.f, -5.f, 1.f);
 				} else {
-					gs_matrix_translate3f(0.f, -5.f, 1.f);
-					if (a->held_style == 1) {
-						gs_matrix_rotaa4f(0.f, 1.f, 0.f, -kPi * 0.5f);
-					} else if (a->held_mode == 1) {
-						gs_matrix_rotaa4f(1.f, 0.f, 0.f, 0.9f);
-					}
+    				if (a->held_mode == 3) {
+        				gs_matrix_translate3f(0.f, -3.f, 3.f);
+    				} else {
+        				gs_matrix_translate3f(0.f, -5.f, 1.f);
+        				if (a->held_mode == 1)
+            				gs_matrix_rotaa4f(1.f, 0.f, 0.f, 0.9f);
+    				}
 				}
 				draw_mesh(cp);
 				gs_matrix_pop();
