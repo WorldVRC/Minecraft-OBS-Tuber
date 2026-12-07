@@ -93,130 +93,6 @@ float nz(float t, float s)
 }
 
 struct V3 { float x, y, z; };
-
-/* ---------- held item transform (vanilla ItemTransform) ---------- */
-// Reimplements Minecraft's ItemTransform::apply for the third-person right
-// hand. Values come from the item/generated and item/handheld model parents.
-// Composition order matches vanilla: T * Rx * Ry * Rz * S (applied to a
-// point: scale, then Z, then Y, then X, then translate).
-
-struct Mat4 { float m[4][4]; };
-
-static Mat4 mat4_identity()
-{
-	Mat4 r;
-	std::memset(&r, 0, sizeof(r));
-	r.m[0][0] = r.m[1][1] = r.m[2][2] = r.m[3][3] = 1.f;
-	return r;
-}
-
-static Mat4 mat4_mul(const Mat4 &a, const Mat4 &b)
-{
-	Mat4 r;
-	for (int i = 0; i < 4; ++i)
-		for (int j = 0; j < 4; ++j) {
-			float s = 0.f;
-			for (int k = 0; k < 4; ++k) s += a.m[i][k] * b.m[k][j];
-			r.m[i][j] = s;
-		}
-	return r;
-}
-
-static Mat4 mat4_translate(float x, float y, float z)
-{
-	Mat4 r = mat4_identity();
-	r.m[0][3] = x; r.m[1][3] = y; r.m[2][3] = z;
-	return r;
-}
-
-static Mat4 mat4_rotate_x(float deg)
-{
-	Mat4 r = mat4_identity();
-	float c = std::cos(deg * kPi / 180.f), s = std::sin(deg * kPi / 180.f);
-	r.m[1][1] = c; r.m[1][2] = -s;
-	r.m[2][1] = s; r.m[2][2] = c;
-	return r;
-}
-
-static Mat4 mat4_rotate_y(float deg)
-{
-	Mat4 r = mat4_identity();
-	float c = std::cos(deg * kPi / 180.f), s = std::sin(deg * kPi / 180.f);
-	r.m[0][0] = c; r.m[0][2] = s;
-	r.m[2][0] = -s; r.m[2][2] = c;
-	return r;
-}
-
-static Mat4 mat4_rotate_z(float deg)
-{
-	Mat4 r = mat4_identity();
-	float c = std::cos(deg * kPi / 180.f), s = std::sin(deg * kPi / 180.f);
-	r.m[0][0] = c; r.m[0][1] = -s;
-	r.m[1][0] = s; r.m[1][1] = c;
-	return r;
-}
-
-static Mat4 mat4_scale(float sx, float sy, float sz)
-{
-	Mat4 r = mat4_identity();
-	r.m[0][0] = sx; r.m[1][1] = sy; r.m[2][2] = sz;
-	return r;
-}
-
-static V3 mat4_apply_point(const Mat4 &mat, const V3 &p)
-{
-	V3 r;
-	r.x = mat.m[0][0] * p.x + mat.m[0][1] * p.y + mat.m[0][2] * p.z + mat.m[0][3];
-	r.y = mat.m[1][0] * p.x + mat.m[1][1] * p.y + mat.m[1][2] * p.z + mat.m[1][3];
-	r.z = mat.m[2][0] * p.x + mat.m[2][1] * p.y + mat.m[2][2] * p.z + mat.m[2][3];
-	return r;
-}
-
-static Mat4 build_held_item_matrix(int mode)
-{
-	// ItemTransform composition: T * Rx * Ry * Rz * S.
-	// Values are the supplied third-person model-parent transforms.
-	float tx = 0.f, ty = 0.f, tz = 0.f;
-	float rx = 0.f, ry = 0.f, rz = 0.f;
-	float sx = 0.55f, sy = 0.55f, sz = 0.55f;
-
-	switch (mode) {
-	case 1: // item/handheld
-		rx = 0.f; ry = -90.f; rz = 55.f;
-		tx = 0.f; ty = 4.f; tz = 0.5f;
-		sx = sy = sz = 0.85f;
-		break;
-	case 2: // item/generated
-		tx = 0.f; ty = 3.f; tz = 1.f;
-		sx = sy = sz = 0.55f;
-		break;
-	case 3: // block/block
-		rx = 75.f; ry = 45.f; rz = 0.f;
-		tx = 0.f; ty = 2.5f; tz = 0.f;
-		sx = sy = sz = 0.375f;
-		break;
-	case 4: // item/handheld_mace
-		rx = 0.f; ry = -90.f; rz = 55.f;
-		tx = 0.f; ty = 4.f; tz = 1.f;
-		sx = sy = sz = 1.f;
-		break;
-	case 5: // item/bow
-		rx = -80.f; ry = 260.f; rz = -40.f;
-		tx = -1.f; ty = -2.f; tz = 2.5f;
-		sx = sy = sz = 0.9f;
-		break;
-	default:
-		break;
-	}
-
-	Mat4 m = mat4_translate(tx, ty, tz);
-	m = mat4_mul(m, mat4_rotate_x(rx));
-	m = mat4_mul(m, mat4_rotate_y(ry));
-	m = mat4_mul(m, mat4_rotate_z(rz));
-	m = mat4_mul(m, mat4_scale(sx, sy, sz));
-	return m;
-}
-
 struct TexInfo { float w, h, k; };
 
 struct Spring {
@@ -1404,7 +1280,7 @@ static bool is_handheld_item(const std::string &n)
 	static const char *const suffixes[] = {"_sword", "_pickaxe", "_axe", "_shovel", "_hoe", "_on_a_stick"};
 	for (const char *suf : suffixes)
 		if (ends_with(n, suf)) return true;
-	static const char *const exact[] = {"stick", "blaze_rod", "breeze_rod", "bone", "fishing_rod", "brush"};
+	static const char *const exact[] = {"stick", "blaze_rod", "breeze_rod", "bone", "fishing_rod", "mace", "brush"};
 	for (const char *e : exact)
 		if (n == e) return true;
 	return false;
@@ -1429,6 +1305,19 @@ static bool read_png(const std::string &path, QImage &out)
 	if (img.isNull()) return false;
 	out = img;
 	return true;
+}
+
+struct HeldDisp { float rx, ry, rz, tx, ty, tz, s; };
+
+static HeldDisp held_disp(int mode, const std::string &n)
+{
+	if (mode == 3) return {75.f, 45.f, 0.f, 0.f, 2.5f, 0.f, 0.375f};
+	if (mode == 1) {
+		if (n == "fishing_rod" || ends_with(n, "_on_a_stick")) return {0.f, 90.f, 55.f, 0.f, 4.f, 2.5f, 0.85f};
+		return {0.f, -90.f, 55.f, 0.f, 4.f, 0.5f, 0.85f};
+	}
+	if (n == "bow") return {-80.f, 260.f, -40.f, -1.f, -2.f, 2.5f, 0.9f};
+	return {0.f, 0.f, 0.f, 0.f, 3.f, 1.f, 0.55f};
 }
 
 void load_held(Avatar *a)
@@ -1508,55 +1397,17 @@ void load_held(Avatar *a)
 	for (int y = 0; y < a->held_h; ++y)
 		for (int x = 0; x < a->held_w; ++x)
 			a->held_alpha[(size_t)y * a->held_w + x] = img.constScanLine(y)[(size_t)x * 4 + 3];
-	if (!from_block && n == "mace")
-		a->held_mode = 4;
-	else if (!from_block && n == "bow")
-		a->held_mode = 5;
-	else
-		a->held_mode = (!from_block && is_handheld_item(n)) ? 1 : 2;
+	a->held_mode = (!from_block && is_handheld_item(n)) ? 1 : 2;
 }
 
-void emit_item_voxels(const Avatar *a, float length, float gxf, float gyf)
+void emit_item_voxels(const Avatar *a, float length, float gxf, float gyf, bool vanilla)
 {
-	// Use the vanilla transform for both styles. The caller keeps the
-	// "faces the camera" style unrotated by skipping the matrix, but for
-	// voxel items we always want the game's own orientation.
-	Mat4 hand = build_held_item_matrix(a->held_mode);
-
 	const int w = a->held_w, h = a->held_h;
+	const float us = vanilla ? 16.f / (float)w : length / (float)std::max(w, h);
+	const float gx = vanilla ? 0.f : w * gxf, gy = vanilla ? 16.f / us : h * gyf;
+	const float z0 = vanilla ? 7.5f : -us * 0.5f, z1 = vanilla ? 8.5f : us * 0.5f;
 	auto solid = [&](int x, int y) {
-		return x >= 0 && y >= 0 && x < w && y < h &&
-		       a->held_alpha[(size_t)y * w + x] > 8;
-	};
-
-	// Size and pivot from the visible pixels, not the PNG canvas. Minecraft
-	// item textures often contain transparent margins; using the full image
-	// made nominally identical items appear at very different sizes and made
-	// their grip point drift. Center the visible silhouette on the hand and
-	// give every flat item the same longest-side size.
-	int min_x = w, min_y = h, max_x = -1, max_y = -1;
-	for (int py = 0; py < h; ++py) {
-		for (int px = 0; px < w; ++px) {
-			if (!solid(px, py)) continue;
-			min_x = std::min(min_x, px);
-			min_y = std::min(min_y, py);
-			max_x = std::max(max_x, px);
-			max_y = std::max(max_y, py);
-		}
-	}
-	if (max_x < min_x || max_y < min_y) return;
-	const float visible_w = (float)(max_x - min_x + 1);
-	const float visible_h = (float)(max_y - min_y + 1);
-	const float us = length / std::max(visible_w, visible_h);
-	const float gx = (min_x + max_x + 1.f) * 0.5f;
-	const float gy = (float)(max_y + 1); // Anchor at the bottom (the grip)
-	(void)gxf;
-	(void)gyf;
-	const float z0 = -us * 0.5f, z1 = us * 0.5f;
-	auto q = [&](V3 p0, V3 p1, V3 p2, V3 p3, float u, float v) {
-		emit_quad(mat4_apply_point(hand, p0), mat4_apply_point(hand, p1),
-			  mat4_apply_point(hand, p2), mat4_apply_point(hand, p3),
-			  u, v, u, v);
+		return x >= 0 && y >= 0 && x < w && y < h && a->held_alpha[(size_t)y * w + x] > 8;
 	};
 	for (int py = 0; py < h; ++py) {
 		for (int px = 0; px < w; ++px) {
@@ -1565,35 +1416,30 @@ void emit_item_voxels(const Avatar *a, float length, float gxf, float gyf)
 			const float y1 = (gy - (float)py) * us, y0 = y1 - us;
 			const float u = ((float)px + 0.5f) / (float)w;
 			const float v = ((float)py + 0.5f) / (float)a->held_texh;
-			q({x0, y1, z1}, {x1, y1, z1}, {x1, y0, z1}, {x0, y0, z1}, u, v);
-			q({x1, y1, z0}, {x0, y1, z0}, {x0, y0, z0}, {x1, y0, z0}, u, v);
-			if (!solid(px, py - 1)) q({x0, y1, z0}, {x1, y1, z0}, {x1, y1, z1}, {x0, y1, z1}, u, v);
-			if (!solid(px, py + 1)) q({x0, y0, z0}, {x1, y0, z0}, {x1, y0, z1}, {x0, y0, z1}, u, v);
-			if (!solid(px - 1, py)) q({x0, y1, z0}, {x0, y1, z1}, {x0, y0, z1}, {x0, y0, z0}, u, v);
-			if (!solid(px + 1, py)) q({x1, y1, z1}, {x1, y1, z0}, {x1, y0, z0}, {x1, y0, z1}, u, v);
+			auto q = [&](V3 p0, V3 p1, V3 p2, V3 p3) { emit_quad(p0, p1, p2, p3, u, v, u, v); };
+			q({x0, y1, z1}, {x1, y1, z1}, {x1, y0, z1}, {x0, y0, z1});
+			q({x1, y1, z0}, {x0, y1, z0}, {x0, y0, z0}, {x1, y0, z0});
+			if (!solid(px, py - 1)) q({x0, y1, z0}, {x1, y1, z0}, {x1, y1, z1}, {x0, y1, z1});
+			if (!solid(px, py + 1)) q({x0, y0, z0}, {x1, y0, z0}, {x1, y0, z1}, {x0, y0, z1});
+			if (!solid(px - 1, py)) q({x0, y1, z0}, {x0, y1, z1}, {x0, y0, z1}, {x0, y0, z0});
+			if (!solid(px + 1, py)) q({x1, y1, z1}, {x1, y1, z0}, {x1, y0, z0}, {x1, y0, z1});
 		}
 	}
 }
 
-void emit_item_cube(int which)
+void emit_item_cube(int which, bool vanilla)
 {
-	Mat4 hand = build_held_item_matrix(3);
-	auto q = [&](V3 p0, V3 p1, V3 p2, V3 p3) {
-		emit_quad(mat4_apply_point(hand, p0), mat4_apply_point(hand, p1),
-			  mat4_apply_point(hand, p2), mat4_apply_point(hand, p3),
-			  0.f, 0.f, 1.f, 1.f);
-	};
-	const float h = 8.f;
-	const float x0 = -h, x1 = h, y0 = -h, y1 = h, z0 = -h, z1 = h;
+	const float lo = vanilla ? 0.f : -3.f, hi = vanilla ? 16.f : 3.f;
+	const float x0 = lo, x1 = hi, y0 = lo, y1 = hi, z0 = lo, z1 = hi;
 	if (which == 0) {
-		q({x0, y1, z1}, {x1, y1, z1}, {x1, y0, z1}, {x0, y0, z1});
-		q({x1, y1, z0}, {x0, y1, z0}, {x0, y0, z0}, {x1, y0, z0});
-		q({x0, y1, z0}, {x0, y1, z1}, {x0, y0, z1}, {x0, y0, z0});
-		q({x1, y1, z1}, {x1, y1, z0}, {x1, y0, z0}, {x1, y0, z1});
+		emit_quad({x0, y1, z1}, {x1, y1, z1}, {x1, y0, z1}, {x0, y0, z1}, 0.f, 0.f, 1.f, 1.f);
+		emit_quad({x1, y1, z0}, {x0, y1, z0}, {x0, y0, z0}, {x1, y0, z0}, 0.f, 0.f, 1.f, 1.f);
+		emit_quad({x0, y1, z0}, {x0, y1, z1}, {x0, y0, z1}, {x0, y0, z0}, 0.f, 0.f, 1.f, 1.f);
+		emit_quad({x1, y1, z1}, {x1, y1, z0}, {x1, y0, z0}, {x1, y0, z1}, 0.f, 0.f, 1.f, 1.f);
 	} else if (which == 1) {
-		q({x0, y1, z0}, {x1, y1, z0}, {x1, y1, z1}, {x0, y1, z1});
+		emit_quad({x0, y1, z0}, {x1, y1, z0}, {x1, y1, z1}, {x0, y1, z1}, 0.f, 0.f, 1.f, 1.f);
 	} else {
-		q({x0, y0, z0}, {x1, y0, z0}, {x1, y0, z1}, {x0, y0, z1});
+		emit_quad({x0, y0, z0}, {x1, y0, z0}, {x1, y0, z1}, {x0, y0, z1}, 0.f, 0.f, 1.f, 1.f);
 	}
 }
 
@@ -2325,6 +2171,7 @@ void draw_scene(Avatar *a)
 	float idle_arm = std::sin(t * 1.5f) * 0.03f;
 	float rarm = P.arx + a->armR.x + idle_arm;
 	float larm = P.alx + a->armL.x - idle_arm;
+	if (a->held_tex && a->held_mode != 0 && a->held_style == 1) rarm = rarm * 0.5f - kPi / 10.f;
 	float relbow = P.elr - 0.06f - a->talk * 0.35f * (0.5f + 0.5f * nz(t * 2.1f, 5.f));
 	float lelbow = P.ell - 0.06f - a->talk * 0.35f * (0.5f + 0.5f * nz(t * 1.9f, 9.f));
 
@@ -2534,9 +2381,11 @@ void draw_scene(Avatar *a)
 			}
 		};
 		auto draw_mesh = [&](int cube_part) {
+			const bool vanilla = a->held_style == 1;
 			gs_render_start(true);
-			if (a->held_mode == 3) emit_item_cube(cube_part);
-			else emit_item_voxels(a, 12.0f, 0.5f, 0.5f);
+			if (a->held_mode == 3) emit_item_cube(cube_part, vanilla);
+			else if (a->held_mode == 1) emit_item_voxels(a, 13.6f, 0.2f, 0.8f, vanilla);
+			else emit_item_voxels(a, 8.8f, 0.5f, 0.7f, vanilla);
 			gs_vertbuffer_t *vb = gs_render_save();
 			if (vb) {
 				gs_load_vertexbuffer(vb);
@@ -2559,16 +2408,25 @@ void draw_scene(Avatar *a)
 				gs_matrix_translate3f(0.f, -6.f, 0.f);
 				gs_matrix_rotaa4f(1.f, 0.f, 0.f, relbow);
 				gs_matrix_rotaa4f(0.f, 0.f, 1.f, P.fzr);
-				// Style 0 retains the legacy camera-facing presentation.
-				// Style 1 uses the Minecraft model-parent transform without offsets.
-				if (a->held_style == 0) {
-					if (a->held_mode == 3)
-						gs_matrix_translate3f(0.f, -3.f, 3.f);
-					else {
-						gs_matrix_translate3f(0.f, -5.f, 1.f);
-						if (a->held_mode == 1 || a->held_mode == 4)
-							gs_matrix_rotaa4f(1.f, 0.f, 0.f, 0.9f);
-					}
+				if (a->held_style == 1) {
+					const HeldDisp dp = held_disp(a->held_mode, a->held_name);
+					const float deg = kPi / 180.f;
+					gs_matrix_rotaa4f(1.f, 0.f, 0.f, kPi);
+					gs_matrix_translate3f(0.f, -4.f, 0.f);
+					gs_matrix_rotaa4f(1.f, 0.f, 0.f, -kPi * 0.5f);
+					gs_matrix_rotaa4f(0.f, 1.f, 0.f, kPi);
+					gs_matrix_translate3f(1.f, 2.f, -10.f);
+					gs_matrix_translate3f(dp.tx, dp.ty, dp.tz);
+					gs_matrix_rotaa4f(1.f, 0.f, 0.f, dp.rx * deg);
+					gs_matrix_rotaa4f(0.f, 1.f, 0.f, dp.ry * deg);
+					gs_matrix_rotaa4f(0.f, 0.f, 1.f, dp.rz * deg);
+					gs_matrix_scale3f(dp.s, dp.s, dp.s);
+					gs_matrix_translate3f(-8.f, -8.f, -8.f);
+				} else if (a->held_mode == 3) {
+					gs_matrix_translate3f(0.f, -3.f, 3.f);
+				} else {
+					gs_matrix_translate3f(0.f, -5.f, 1.f);
+					if (a->held_mode == 1) gs_matrix_rotaa4f(1.f, 0.f, 0.f, 0.9f);
 				}
 				draw_mesh(cp);
 				gs_matrix_pop();
