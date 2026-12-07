@@ -176,25 +176,22 @@ static Mat4 build_held_item_matrix(int mode)
 {
 	Mat4 m = mat4_identity();
 
-	// Translation is in 1/16 block units, which matches this code's
-	// "1 unit = 1 skin pixel" convention.
+	// Only rotation and scale here. Translation is handled by the arm's
+	// bone transform in draw_scene.
 	if (mode == 1) {
-		// item/handheld thirdperson_righthand: rotation [0, -90, 55], scale 0.85
-		m = mat4_mul(m, mat4_translate(0.f, 4.0f, 0.5f));
+		// item/handheld: rotation [0, -90, 55], scale 0.85
 		m = mat4_mul(m, mat4_rotate_y(-90.f));
 		m = mat4_mul(m, mat4_rotate_z(55.f));
 		m = mat4_mul(m, mat4_rotate_x(0.f));
 		m = mat4_mul(m, mat4_scale(0.85f, 0.85f, 0.85f));
 	} else if (mode == 3) {
-		// block/block thirdperson_righthand: rotation [75, 45, 0], scale 0.375
-		m = mat4_mul(m, mat4_translate(0.f, 2.5f, 0.f));
+		// block/block: rotation [75, 45, 0], scale 0.375
 		m = mat4_mul(m, mat4_rotate_y(45.f));
 		m = mat4_mul(m, mat4_rotate_z(0.f));
 		m = mat4_mul(m, mat4_rotate_x(75.f));
 		m = mat4_mul(m, mat4_scale(0.375f, 0.375f, 0.375f));
 	} else {
-		// item/generated thirdperson_righthand: rotation [0, 0, 0], scale 0.55
-		m = mat4_mul(m, mat4_translate(0.f, 3.f, 1.f));
+		// item/generated: rotation [0, 0, 0], scale 0.55
 		m = mat4_mul(m, mat4_rotate_y(0.f));
 		m = mat4_mul(m, mat4_rotate_z(0.f));
 		m = mat4_mul(m, mat4_rotate_x(0.f));
@@ -1531,7 +1528,7 @@ void emit_item_voxels(const Avatar *a, float length, float gxf, float gyf)
 	const float visible_h = (float)(max_y - min_y + 1);
 	const float us = length / std::max(visible_w, visible_h);
 	const float gx = (min_x + max_x + 1.f) * 0.5f;
-	const float gy = (min_y + max_y + 1.f) * 0.5f;
+	const float gy = (float)(max_y + 1); // Anchor at the bottom (the grip)
 	(void)gxf;
 	(void)gyf;
 	const float z0 = -us * 0.5f, z1 = us * 0.5f;
@@ -1565,7 +1562,7 @@ void emit_item_cube(int which)
 			  mat4_apply_point(hand, p2), mat4_apply_point(hand, p3),
 			  0.f, 0.f, 1.f, 1.f);
 	};
-	const float h = 3.f;
+	const float h = 8.f;
 	const float x0 = -h, x1 = h, y0 = -h, y1 = h, z0 = -h, z1 = h;
 	if (which == 0) {
 		q({x0, y1, z1}, {x1, y1, z1}, {x1, y0, z1}, {x0, y0, z1});
