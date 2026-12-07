@@ -2425,7 +2425,6 @@ void draw_scene(Avatar *a)
 	};
 
 	bind(a->skin_texture, false);
-	bind(a->skin_texture);
 
 	auto parts = [&](int ov) {
 		// The flat outer layer sits 0.25 units beyond the base skin.
@@ -2958,7 +2957,9 @@ void draw_scene(Avatar *a)
 		bind(a->skin_texture, false);
 		// Outer-layer textures contain large transparent regions. Keep depth
 		// testing enabled, but do not let transparent texels occlude later parts.
-		gs_depth_state_push();
+		// OBS exposes depth-write enable/disable directly; there is no depth-state
+		// push/pop API. Disable writes for the alpha-cutout overlay pass, then
+		// restore the normal scene state explicitly below.
 		gs_enable_depth_write(false);
 		while (gs_effect_loop(cur_eff, "Draw")) {
 			if (modern) {
@@ -2972,7 +2973,7 @@ void draw_scene(Avatar *a)
 				gs_matrix_pop();
 			}
 		}
-		gs_depth_state_pop();
+		gs_enable_depth_write(true);
 	}
 
 	for (int slot = 0; slot < 4; ++slot)
