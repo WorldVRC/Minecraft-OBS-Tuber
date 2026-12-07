@@ -176,20 +176,29 @@ static Mat4 build_held_item_matrix(int mode)
 {
 	Mat4 m = mat4_identity();
 
-	if (mode == 1 || mode == 2) {
-		// Both item/handheld and item/generated use the standard third-person
-		// right-hand display orientation. Their texture art differs, not the
-		// size/orientation of the held model.
-		m = mat4_mul(m, mat4_rotate_z(55.f));
+	// Translation is in 1/16 block units, which matches this code's
+	// "1 unit = 1 skin pixel" convention.
+	if (mode == 1) {
+		// item/handheld thirdperson_righthand: rotation [0, -90, 55], scale 0.85
+		m = mat4_mul(m, mat4_translate(0.f, 4.0f, 0.5f));
 		m = mat4_mul(m, mat4_rotate_y(-90.f));
+		m = mat4_mul(m, mat4_rotate_z(55.f));
 		m = mat4_mul(m, mat4_rotate_x(0.f));
 		m = mat4_mul(m, mat4_scale(0.85f, 0.85f, 0.85f));
 	} else if (mode == 3) {
-		// block model rendered as an item: rotation [75, 45, 0], scale 0.375
-		m = mat4_mul(m, mat4_rotate_z(0.f));
+		// block/block thirdperson_righthand: rotation [75, 45, 0], scale 0.375
+		m = mat4_mul(m, mat4_translate(0.f, 2.5f, 0.f));
 		m = mat4_mul(m, mat4_rotate_y(45.f));
+		m = mat4_mul(m, mat4_rotate_z(0.f));
 		m = mat4_mul(m, mat4_rotate_x(75.f));
 		m = mat4_mul(m, mat4_scale(0.375f, 0.375f, 0.375f));
+	} else {
+		// item/generated thirdperson_righthand: rotation [0, 0, 0], scale 0.55
+		m = mat4_mul(m, mat4_translate(0.f, 3.f, 1.f));
+		m = mat4_mul(m, mat4_rotate_y(0.f));
+		m = mat4_mul(m, mat4_rotate_z(0.f));
+		m = mat4_mul(m, mat4_rotate_x(0.f));
+		m = mat4_mul(m, mat4_scale(0.55f, 0.55f, 0.55f));
 	}
 
 	return m;
@@ -1491,10 +1500,10 @@ void load_held(Avatar *a)
 
 void emit_item_voxels(const Avatar *a, float length, float gxf, float gyf)
 {
-	// held_style: 0 = faces the camera, 1 = like in game. For style 1, apply
-	// the exact vanilla ItemTransform; for style 0, use identity so the item
-	// sits flat facing the hand's +Z direction (the caller controls the rest).
-	Mat4 hand = a->held_style == 1 ? build_held_item_matrix(a->held_mode) : mat4_identity();
+	// Use the vanilla transform for both styles. The caller keeps the
+	// "faces the camera" style unrotated by skipping the matrix, but for
+	// voxel items we always want the game's own orientation.
+	Mat4 hand = build_held_item_matrix(a->held_mode);
 
 	const int w = a->held_w, h = a->held_h;
 	auto solid = [&](int x, int y) {
