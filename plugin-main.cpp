@@ -176,8 +176,10 @@ static Mat4 build_held_item_matrix(int mode)
 {
 	Mat4 m = mat4_identity();
 
-	if (mode == 1) {
-		// item/handheld: rotation [0, -90, 55], scale 0.85
+	if (mode == 1 || mode == 2) {
+		// Both item/handheld and item/generated use the standard third-person
+		// right-hand display orientation. Their texture art differs, not the
+		// size/orientation of the held model.
 		m = mat4_mul(m, mat4_rotate_z(55.f));
 		m = mat4_mul(m, mat4_rotate_y(-90.f));
 		m = mat4_mul(m, mat4_rotate_x(0.f));
@@ -188,9 +190,6 @@ static Mat4 build_held_item_matrix(int mode)
 		m = mat4_mul(m, mat4_rotate_y(45.f));
 		m = mat4_mul(m, mat4_rotate_x(75.f));
 		m = mat4_mul(m, mat4_scale(0.375f, 0.375f, 0.375f));
-	} else {
-		// item/generated: no rotation, scale 0.55
-		m = mat4_mul(m, mat4_scale(0.55f, 0.55f, 0.55f));
 	}
 
 	return m;
@@ -1498,12 +1497,35 @@ void emit_item_voxels(const Avatar *a, float length, float gxf, float gyf)
 	Mat4 hand = a->held_style == 1 ? build_held_item_matrix(a->held_mode) : mat4_identity();
 
 	const int w = a->held_w, h = a->held_h;
-	const float us = length / (float)std::max(w, h);
-	const float gx = w * gxf, gy = h * gyf;
-	const float z0 = -us * 0.5f, z1 = us * 0.5f;
 	auto solid = [&](int x, int y) {
-		return x >= 0 && y >= 0 && x < w && y < h && a->held_alpha[(size_t)y * w + x] > 8;
+		return x >= 0 && y >= 0 && x < w && y < h &&
+		       a->held_alpha[(size_t)y * w + x] > 8;
 	};
+
+	// Size and pivot from the visible pixels, not the PNG canvas. Minecraft
+	// item textures often contain transparent margins; using the full image
+	// made nominally identical items appear at very different sizes and made
+	// their grip point drift. Center the visible silhouette on the hand and
+	// give every flat item the same longest-side size.
+	int min_x = w, min_y = h, max_x = -1, max_y = -1;
+	for (int py = 0; py < h; ++py) {
+		for (int px = 0; px < w; ++px) {
+			if (!solid(px, py)) continue;
+			min_x = std::min(min_x, px);
+			min_y = std::min(min_y, py);
+			max_x = std::max(max_x, px);
+			max_y = std::max(max_y, py);
+		}
+	}
+	if (max_x < min_x || max_y < min_y) return;
+	const float visible_w = (float)(max_x - min_x + 1);
+	const float visible_h = (float)(max_y - min_y + 1);
+	const float us = length / std::max(visible_w, visible_h);
+	const float gx = (min_x + max_x + 1.f) * 0.5f;
+	const float gy = (min_y + max_y + 1.f) * 0.5f;
+	(void)gxf;
+	(void)gyf;
+	const float z0 = -us * 0.5f, z1 = us * 0.5f;
 	auto q = [&](V3 p0, V3 p1, V3 p2, V3 p3, float u, float v) {
 		emit_quad(mat4_apply_point(hand, p0), mat4_apply_point(hand, p1),
 			  mat4_apply_point(hand, p2), mat4_apply_point(hand, p3),
@@ -2487,8 +2509,7 @@ void draw_scene(Avatar *a)
 		auto draw_mesh = [&](int cube_part) {
 			gs_render_start(true);
 			if (a->held_mode == 3) emit_item_cube(cube_part);
-			else if (a->held_mode == 1) emit_item_voxels(a, 13.6f, 0.2f, 0.8f);
-			else emit_item_voxels(a, 8.8f, 0.5f, 0.7f);
+			else emit_item_voxels(a, 12.0f, 0.5f, 0.5f);
 			gs_vertbuffer_t *vb = gs_render_save();
 			if (vb) {
 				gs_load_vertexbuffer(vb);
