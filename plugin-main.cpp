@@ -172,46 +172,50 @@ static V3 mat4_apply_point(const Mat4 &mat, const V3 &p)
 	return r;
 }
 
-
 static Mat4 build_held_item_matrix(int mode)
 {
-	Mat4 m = mat4_identity();
+	// ItemTransform composition: T * Rx * Ry * Rz * S.
+	// Values are the supplied third-person model-parent transforms.
+	float tx = 0.f, ty = 0.f, tz = 0.f;
+	float rx = 0.f, ry = 0.f, rz = 0.f;
+	float sx = 0.55f, sy = 0.55f, sz = 0.55f;
 
-	// Match Minecraft ItemTransform::apply().
-	// Matrix order: Rx * Ry * Rz * Scale.
-	// Applied to vertices: Scale, Z rotation, Y rotation, X rotation.
-
-	if (mode == 1) {
-		// item/handheld
-		// Rotation: [0, -90, 55]
-		// Scale: 0.85
-		m = mat4_mul(m, mat4_rotate_x(0.f));
-		m = mat4_mul(m, mat4_rotate_y(-90.f));
-		m = mat4_mul(m, mat4_rotate_z(55.f));
-		m = mat4_mul(m, mat4_scale(0.85f, 0.85f, 0.85f));
-	}
-	else if (mode == 3) {
-		// block/block
-		// Rotation: [75, 45, 0]
-		// Scale: 0.375
-		m = mat4_mul(m, mat4_rotate_x(75.f));
-		m = mat4_mul(m, mat4_rotate_y(45.f));
-		m = mat4_mul(m, mat4_rotate_z(0.f));
-		m = mat4_mul(m, mat4_scale(0.375f, 0.375f, 0.375f));
-	}
-	else {
-		// item/generated
-		// Rotation: [0, 0, 0]
-		// Scale: 0.55
-		m = mat4_mul(m, mat4_rotate_x(0.f));
-		m = mat4_mul(m, mat4_rotate_y(0.f));
-		m = mat4_mul(m, mat4_rotate_z(0.f));
-		m = mat4_mul(m, mat4_scale(0.55f, 0.55f, 0.55f));
+	switch (mode) {
+	case 1: // item/handheld
+		rx = 0.f; ry = -90.f; rz = 55.f;
+		tx = 0.f; ty = 4.f; tz = 0.5f;
+		sx = sy = sz = 0.85f;
+		break;
+	case 2: // item/generated
+		tx = 0.f; ty = 3.f; tz = 1.f;
+		sx = sy = sz = 0.55f;
+		break;
+	case 3: // block/block
+		rx = 75.f; ry = 45.f; rz = 0.f;
+		tx = 0.f; ty = 2.5f; tz = 0.f;
+		sx = sy = sz = 0.375f;
+		break;
+	case 4: // item/handheld_mace
+		rx = 0.f; ry = -90.f; rz = 55.f;
+		tx = 0.f; ty = 4.f; tz = 1.f;
+		sx = sy = sz = 1.f;
+		break;
+	case 5: // item/bow
+		rx = -80.f; ry = 260.f; rz = -40.f;
+		tx = -1.f; ty = -2.f; tz = 2.5f;
+		sx = sy = sz = 0.9f;
+		break;
+	default:
+		break;
 	}
 
+	Mat4 m = mat4_translate(tx, ty, tz);
+	m = mat4_mul(m, mat4_rotate_x(rx));
+	m = mat4_mul(m, mat4_rotate_y(ry));
+	m = mat4_mul(m, mat4_rotate_z(rz));
+	m = mat4_mul(m, mat4_scale(sx, sy, sz));
 	return m;
 }
-
 
 struct TexInfo { float w, h, k; };
 
@@ -1400,7 +1404,7 @@ static bool is_handheld_item(const std::string &n)
 	static const char *const suffixes[] = {"_sword", "_pickaxe", "_axe", "_shovel", "_hoe", "_on_a_stick"};
 	for (const char *suf : suffixes)
 		if (ends_with(n, suf)) return true;
-	static const char *const exact[] = {"stick", "blaze_rod", "breeze_rod", "bone", "fishing_rod", "mace", "brush"};
+	static const char *const exact[] = {"stick", "blaze_rod", "breeze_rod", "bone", "fishing_rod", "brush"};
 	for (const char *e : exact)
 		if (n == e) return true;
 	return false;
@@ -1504,7 +1508,12 @@ void load_held(Avatar *a)
 	for (int y = 0; y < a->held_h; ++y)
 		for (int x = 0; x < a->held_w; ++x)
 			a->held_alpha[(size_t)y * a->held_w + x] = img.constScanLine(y)[(size_t)x * 4 + 3];
-	a->held_mode = (!from_block && is_handheld_item(n)) ? 1 : 2;
+	if (!from_block && n == "mace")
+		a->held_mode = 4;
+	else if (!from_block && n == "bow")
+		a->held_mode = 5;
+	else
+		a->held_mode = (!from_block && is_handheld_item(n)) ? 1 : 2;
 }
 
 void emit_item_voxels(const Avatar *a, float length, float gxf, float gyf)
@@ -2550,20 +2559,16 @@ void draw_scene(Avatar *a)
 				gs_matrix_translate3f(0.f, -6.f, 0.f);
 				gs_matrix_rotaa4f(1.f, 0.f, 0.f, relbow);
 				gs_matrix_rotaa4f(0.f, 0.f, 1.f, P.fzr);
-
-				if (a->held_style == 1) {
-    				if (a->held_mode == 3)
-        				gs_matrix_translate3f(0.f, -3.f, 3.f);
-    				else
-        				gs_matrix_translate3f(0.f, -5.f, 1.f);
-				} else {
-    				if (a->held_mode == 3) {
-        				gs_matrix_translate3f(0.f, -3.f, 3.f);
-    				} else {
-        				gs_matrix_translate3f(0.f, -5.f, 1.f);
-        				if (a->held_mode == 1)
-            				gs_matrix_rotaa4f(1.f, 0.f, 0.f, 0.9f);
-    				}
+				// Style 0 retains the legacy camera-facing presentation.
+				// Style 1 uses the Minecraft model-parent transform without offsets.
+				if (a->held_style == 0) {
+					if (a->held_mode == 3)
+						gs_matrix_translate3f(0.f, -3.f, 3.f);
+					else {
+						gs_matrix_translate3f(0.f, -5.f, 1.f);
+						if (a->held_mode == 1 || a->held_mode == 4)
+							gs_matrix_rotaa4f(1.f, 0.f, 0.f, 0.9f);
+					}
 				}
 				draw_mesh(cp);
 				gs_matrix_pop();
