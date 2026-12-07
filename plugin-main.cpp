@@ -274,11 +274,16 @@ struct Avatar {
 	std::string held_name;
 	std::string item_dir;
 	gs_texture_t *held_tex = nullptr;
+	gs_texture_t *held_top = nullptr;
+	gs_texture_t *held_bottom = nullptr;
 	std::vector<uint8_t> held_alpha;
 	int held_w = 0;
 	int held_h = 0;
 	int held_texh = 0;
-	bool held_block = false;
+	int held_mode = 0;
+	int held_style = 1;
+	float held_tint[3] = {1.f, 1.f, 1.f};
+	bool held_tint_top = false;
 
 	std::atomic<float> rms{0.f};
 	std::atomic<uint64_t> rms_time{0};
@@ -1254,10 +1259,52 @@ void load_armor(Avatar *a)
 void clear_held(Avatar *a)
 {
 	if (a->held_tex) gs_texture_destroy(a->held_tex);
-	a->held_tex = nullptr;
+	if (a->held_top) gs_texture_destroy(a->held_top);
+	if (a->held_bottom) gs_texture_destroy(a->held_bottom);
+	a->held_tex = a->held_top = a->held_bottom = nullptr;
 	a->held_alpha.clear();
 	a->held_w = a->held_h = a->held_texh = 0;
-	a->held_block = false;
+	a->held_mode = 0;
+	a->held_tint[0] = a->held_tint[1] = a->held_tint[2] = 1.f;
+	a->held_tint_top = false;
+}
+
+static bool ends_with(const std::string &s, const char *suf)
+{
+	const size_t n = std::strlen(suf);
+	return s.size() >= n && s.compare(s.size() - n, n, suf) == 0;
+}
+
+static bool is_handheld_item(const std::string &n)
+{
+	static const char *const suffixes[] = {"_sword", "_pickaxe", "_axe", "_shovel", "_hoe", "_on_a_stick"};
+	for (const char *suf : suffixes)
+		if (ends_with(n, suf)) return true;
+	static const char *const exact[] = {"stick", "blaze_rod", "breeze_rod", "bone", "fishing_rod", "mace", "brush"};
+	for (const char *e : exact)
+		if (n == e) return true;
+	return false;
+}
+
+static bool is_biome_green(const std::string &n)
+{
+	if (n == "grass_block" || n == "short_grass" || n == "tall_grass" || n == "fern" || n == "large_fern" ||
+		n == "vine" || n == "lily_pad" || n == "sugar_cane")
+		return true;
+	if (ends_with(n, "_leaves"))
+		return n.find("cherry") == std::string::npos && n.find("azalea") == std::string::npos &&
+			   n.find("pale_oak") == std::string::npos;
+	return false;
+}
+
+static bool read_png(const std::string &path, QImage &out)
+{
+	QImage img(QString::fromUtf8(path.c_str()));
+	if (img.isNull()) return false;
+	img = img.convertToFormat(QImage::Format_RGBA8888);
+	if (img.isNull()) return false;
+	out = img;
+	return true;
 }
 
 void load_held(Avatar *a)
@@ -1268,34 +1315,83 @@ void load_held(Avatar *a)
 	std::string base = a->item_dir;
 	if (base.back() != '/' && base.back() != '\\') base += '/';
 	const std::string n = a->held_name;
-	const std::string cands[] = {base + "item/" + n + ".png", base + "textures/item/" + n + ".png", base + n + ".png",
-								 base + "block/" + n + ".png", base + "textures/block/" + n + ".png",
-								 base + "block/" + n + "_side.png", base + "block/" + n + "_top.png"};
-	for (size_t i = 0; i < sizeof(cands) / sizeof(cands[0]); ++i) {
-		QImage img(QString::fromUtf8(cands[i].c_str()));
-		if (img.isNull()) continue;
-		img = img.convertToFormat(QImage::Format_RGBA8888);
-		if (img.isNull()) continue;
-		gs_texture_t *tex = gs_texture_create_from_file(cands[i].c_str());
-		if (!tex) continue;
-		a->held_tex = tex;
-		a->held_block = i >= 3;
-		a->held_w = img.width();
-		a->held_h = std::min(img.height(), img.width());
-		a->held_texh = img.height();
-		a->held_alpha.assign((size_t)a->held_w * a->held_h, 0);
-		for (int y = 0; y < a->held_h; ++y)
-			for (int x = 0; x < a->held_w; ++x)
-				a->held_alpha[(size_t)y * a->held_w + x] = img.constScanLine(y)[(size_t)x * 4 + 3];
+
+	auto first_existing = [&](const std::vector<std::string> &paths, QImage &img) -> std::string {
+		for (const std::string &p : paths)
+			if (read_png(p, img)) return p;
+		return std::string();
+	};
+
+	QImage img;
+	std::string path = first_existing({base + "item/" + n + ".png", base + "textures/item/" + n + ".png",
+									   base + "item/" + n + "_00.png", base + n + ".png"}, img);
+	bool from_block = false;
+	if (path.empty()) {
+		path = first_existing({base + "block/" + n + ".png", base + "textures/block/" + n + ".png",
+							   base + "block/" + n + "_side.png", base + "block/" + n + "_front.png",
+							   base + "block/" + n + "_top.png"}, img);
+		from_block = !path.empty();
+	}
+	if (path.empty()) {
+		obs_log(LOG_INFO, "[skin-avatar] no texture found for held item '%s'", n.c_str());
 		return;
 	}
+
+	bool opaque = true;
+	for (int y = 0; y < img.height() && opaque; ++y)
+		for (int x = 0; x < img.width(); ++x)
+			if (img.constScanLine(y)[(size_t)x * 4 + 3] < 250) {
+				opaque = false;
+				break;
+			}
+
+	const bool green = is_biome_green(n);
+	if (green) {
+		a->held_tint[0] = 0.47f; a->held_tint[1] = 0.74f; a->held_tint[2] = 0.27f;
+	}
+
+	if (from_block && opaque) {
+		std::string side = path, top, bottom;
+		QImage tmp;
+		top = first_existing({base + "block/" + n + "_top.png", base + "textures/block/" + n + "_top.png"}, tmp);
+		bottom = first_existing({base + "block/" + n + "_bottom.png", base + "textures/block/" + n + "_bottom.png"}, tmp);
+		if (n == "grass_block") {
+			side = first_existing({base + "block/grass_block_side.png", base + "textures/block/grass_block_side.png"}, tmp);
+			bottom = first_existing({base + "block/dirt.png", base + "textures/block/dirt.png"}, tmp);
+			if (side.empty()) side = path;
+			a->held_tint[0] = a->held_tint[1] = a->held_tint[2] = 1.f;
+			a->held_tint_top = true;
+		}
+		if (top.empty()) top = side;
+		if (bottom.empty()) bottom = top;
+		a->held_tex = gs_texture_create_from_file(side.c_str());
+		a->held_top = gs_texture_create_from_file(top.c_str());
+		a->held_bottom = gs_texture_create_from_file(bottom.c_str());
+		if (!a->held_tex || !a->held_top || !a->held_bottom) {
+			clear_held(a);
+			return;
+		}
+		a->held_mode = 3;
+		return;
+	}
+
+	a->held_tex = gs_texture_create_from_file(path.c_str());
+	if (!a->held_tex) return;
+	a->held_w = img.width();
+	a->held_h = std::min(img.height(), img.width());
+	a->held_texh = img.height();
+	a->held_alpha.assign((size_t)a->held_w * a->held_h, 0);
+	for (int y = 0; y < a->held_h; ++y)
+		for (int x = 0; x < a->held_w; ++x)
+			a->held_alpha[(size_t)y * a->held_w + x] = img.constScanLine(y)[(size_t)x * 4 + 3];
+	a->held_mode = (!from_block && is_handheld_item(n)) ? 1 : 2;
 }
 
-void emit_item_voxels(const Avatar *a)
+void emit_item_voxels(const Avatar *a, float length, float gxf, float gyf)
 {
 	const int w = a->held_w, h = a->held_h;
-	const float us = 13.f / (float)std::max(w, h);
-	const float gx = w * 0.2f, gy = h * 0.8f;
+	const float us = length / (float)std::max(w, h);
+	const float gx = w * gxf, gy = h * gyf;
 	const float z0 = -us * 0.5f, z1 = us * 0.5f;
 	auto solid = [&](int x, int y) {
 		return x >= 0 && y >= 0 && x < w && y < h && a->held_alpha[(size_t)y * w + x] > 8;
@@ -1318,16 +1414,20 @@ void emit_item_voxels(const Avatar *a)
 	}
 }
 
-void emit_item_cube()
+void emit_item_cube(int which)
 {
-	const float h = 3.5f;
+	const float h = 3.f;
 	const float x0 = -h, x1 = h, y0 = -h, y1 = h, z0 = -h, z1 = h;
-	emit_quad({x0, y1, z1}, {x1, y1, z1}, {x1, y0, z1}, {x0, y0, z1}, 0.f, 0.f, 1.f, 1.f);
-	emit_quad({x1, y1, z0}, {x0, y1, z0}, {x0, y0, z0}, {x1, y0, z0}, 0.f, 0.f, 1.f, 1.f);
-	emit_quad({x0, y1, z0}, {x1, y1, z0}, {x1, y1, z1}, {x0, y1, z1}, 0.f, 0.f, 1.f, 1.f);
-	emit_quad({x0, y0, z0}, {x1, y0, z0}, {x1, y0, z1}, {x0, y0, z1}, 0.f, 0.f, 1.f, 1.f);
-	emit_quad({x0, y1, z0}, {x0, y1, z1}, {x0, y0, z1}, {x0, y0, z0}, 0.f, 0.f, 1.f, 1.f);
-	emit_quad({x1, y1, z1}, {x1, y1, z0}, {x1, y0, z0}, {x1, y0, z1}, 0.f, 0.f, 1.f, 1.f);
+	if (which == 0) {
+		emit_quad({x0, y1, z1}, {x1, y1, z1}, {x1, y0, z1}, {x0, y0, z1}, 0.f, 0.f, 1.f, 1.f);
+		emit_quad({x1, y1, z0}, {x0, y1, z0}, {x0, y0, z0}, {x1, y0, z0}, 0.f, 0.f, 1.f, 1.f);
+		emit_quad({x0, y1, z0}, {x0, y1, z1}, {x0, y0, z1}, {x0, y0, z0}, 0.f, 0.f, 1.f, 1.f);
+		emit_quad({x1, y1, z1}, {x1, y1, z0}, {x1, y0, z0}, {x1, y0, z1}, 0.f, 0.f, 1.f, 1.f);
+	} else if (which == 1) {
+		emit_quad({x0, y1, z0}, {x1, y1, z0}, {x1, y1, z1}, {x0, y1, z1}, 0.f, 0.f, 1.f, 1.f);
+	} else {
+		emit_quad({x0, y0, z0}, {x1, y0, z0}, {x1, y0, z1}, {x0, y0, z1}, 0.f, 0.f, 1.f, 1.f);
+	}
 }
 
 Pose pose_target(int idx, float t)
@@ -1470,6 +1570,7 @@ void sa_update(void *data, obs_data_t *s)
 	a->expression = (int)obs_data_get_int(s, "expression");
 	a->sitting = obs_data_get_bool(s, "sitting");
 	a->link_on = obs_data_get_bool(s, "link_on");
+	a->held_style = (int)obs_data_get_int(s, "held_style");
 
 	a->cursor_follow = obs_data_get_bool(s, "cursor_follow");
 	a->cursor_mode = (int)obs_data_get_int(s, "cursor_mode");
@@ -1609,6 +1710,7 @@ void sa_defaults(obs_data_t *s)
 	for (int i = 0; i < 4; ++i) obs_data_set_default_int(s, kArmorKeys[i], 0);
 	obs_data_set_default_bool(s, "link_on", false);
 	obs_data_set_default_string(s, "held_item", "");
+	obs_data_set_default_int(s, "held_style", 1);
 	obs_data_set_default_bool(s, "mc_assets_auto", false);
 	obs_data_set_default_string(s, "mc_assets_version", "");
 	obs_data_set_default_string(s, "assets_dir", "");
@@ -1807,6 +1909,9 @@ obs_properties_t *sa_props(void *)
 	obs_properties_add_bool(lg, "link_on", "Link to the Minecraft mod (armor and damage flash)");
 	obs_properties_add_button(lg, "hurt_test", "Test damage flash", hurt_test_clicked);
 	obs_properties_add_text(lg, "held_item", "Held item (set by the mod, or type e.g. diamond_sword)", OBS_TEXT_DEFAULT);
+	obs_property_t *hs = obs_properties_add_list(lg, "held_style", "Held item style", OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_INT);
+	obs_property_list_add_int(hs, "Like in game (sideways)", 1);
+	obs_property_list_add_int(hs, "Faces the camera (easier to see)", 0);
 	obs_properties_add_group(p, "link_group", "Minecraft game link", OBS_GROUP_NORMAL, lg);
 
 	obs_properties_t *tg = obs_properties_create();
@@ -2242,30 +2347,71 @@ void draw_scene(Avatar *a)
 	};
 
 	auto held_draw = [&]() {
-		if (!a->held_tex) return;
-		bind(a->held_tex);
-		while (gs_effect_loop(aeff, "Draw")) {
-			root_in();
-			upper_in();
-			gs_matrix_translate3f(-4.f - aw / 2.f, 24.f, 0.f);
-			gs_matrix_rotaa4f(1.f, 0.f, 0.f, rarm);
-			gs_matrix_rotaa4f(0.f, 0.f, 1.f, P.arz + 0.03f);
-			gs_matrix_translate3f(0.f, -6.f, 0.f);
-			gs_matrix_rotaa4f(1.f, 0.f, 0.f, relbow);
-			gs_matrix_rotaa4f(0.f, 0.f, 1.f, P.fzr);
-			gs_matrix_translate3f(0.f, a->held_block ? -3.f : -5.f, a->held_block ? 3.f : 1.5f);
-			if (!a->held_block) gs_matrix_rotaa4f(1.f, 0.f, 0.f, 0.9f);
+		if (!a->held_tex || a->held_mode == 0) return;
+		gs_effect_t *heff = a->fx_effect ? a->fx_effect : eff;
+		const bool htinted = heff == a->fx_effect;
+		gs_eparam_t *himg = gs_effect_get_param_by_name(heff, "image");
+		gs_eparam_t *htint = htinted ? gs_effect_get_param_by_name(heff, "tint") : nullptr;
+		gs_eparam_t *hflash = htinted ? gs_effect_get_param_by_name(heff, "flash") : nullptr;
+		const float hk = std::min(0.6f, hurt * 0.6f);
+		auto hbind = [&](gs_texture_t *tx, float r, float g, float b) {
+			gs_effect_set_texture(himg, tx);
+			if (htint && hflash) {
+				vec4 tc, fc;
+				vec4_set(&tc, r * (1.f - hk), g * (1.f - hk), b * (1.f - hk), 1.f);
+				vec4_set(&fc, hk, 0.f, 0.f, 0.f);
+				gs_effect_set_vec4(htint, &tc);
+				gs_effect_set_vec4(hflash, &fc);
+			} else {
+				gs_effect_set_next_sampler(himg, a->sampler);
+			}
+		};
+		auto draw_mesh = [&](int cube_part) {
 			gs_render_start(true);
-			if (a->held_block) emit_item_cube();
-			else emit_item_voxels(a);
+			if (a->held_mode == 3) emit_item_cube(cube_part);
+			else if (a->held_mode == 1) emit_item_voxels(a, 13.6f, 0.2f, 0.8f);
+			else emit_item_voxels(a, 8.8f, 0.5f, 0.7f);
 			gs_vertbuffer_t *vb = gs_render_save();
 			if (vb) {
 				gs_load_vertexbuffer(vb);
 				gs_draw(GS_TRIS, 0, 0);
 				gs_vertexbuffer_destroy(vb);
 			}
-			gs_matrix_pop();
-			gs_matrix_pop();
+		};
+		const int parts_n = a->held_mode == 3 ? 3 : 1;
+		for (int cp = 0; cp < parts_n; ++cp) {
+			gs_texture_t *tx = cp == 1 ? a->held_top : (cp == 2 ? a->held_bottom : a->held_tex);
+			float r = a->held_tint[0], g = a->held_tint[1], b = a->held_tint[2];
+			if (a->held_mode == 3 && cp == 1 && a->held_tint_top) { r = 0.47f; g = 0.74f; b = 0.27f; }
+			hbind(tx, r, g, b);
+			while (gs_effect_loop(heff, "Draw")) {
+				root_in();
+				upper_in();
+				gs_matrix_translate3f(-4.f - aw / 2.f, 24.f, 0.f);
+				gs_matrix_rotaa4f(1.f, 0.f, 0.f, rarm);
+				gs_matrix_rotaa4f(0.f, 0.f, 1.f, P.arz + 0.03f);
+				gs_matrix_translate3f(0.f, -6.f, 0.f);
+				gs_matrix_rotaa4f(1.f, 0.f, 0.f, relbow);
+				gs_matrix_rotaa4f(0.f, 0.f, 1.f, P.fzr);
+				if (a->held_mode == 3) {
+					gs_matrix_translate3f(0.f, -3.f, 3.f);
+				} else {
+					gs_matrix_translate3f(0.f, -5.f, 1.f);
+					if (a->held_style == 1) {
+						gs_matrix_rotaa4f(0.f, 1.f, 0.f, -kPi * 0.5f);
+					} else if (a->held_mode == 1) {
+						gs_matrix_rotaa4f(1.f, 0.f, 0.f, 0.9f);
+					}
+				}
+				draw_mesh(cp);
+				gs_matrix_pop();
+				gs_matrix_pop();
+			}
+		}
+		if (htint && hflash) {
+			vec4 zero;
+			vec4_zero(&zero);
+			gs_effect_set_vec4(hflash, &zero);
 		}
 	};
 
@@ -3854,6 +4000,22 @@ private:
 		}
 	}
 
+	void Apply(const QString &sig, const int mats[4], const QString &hand)
+	{
+		for (const QString &n : m_linked) {
+			if (m_applied.value(n) == sig) continue;
+			m_applied[n] = sig;
+			obs_source_t *src = obs_get_source_by_name(n.toUtf8().constData());
+			if (!src) continue;
+			obs_data_t *s = obs_source_get_settings(src);
+			for (int i = 0; i < 4; ++i) obs_data_set_int(s, kArmorKeys[i], mats[i]);
+			obs_data_set_string(s, "held_item", hand.toUtf8().constData());
+			obs_source_update(src, s);
+			obs_data_release(s);
+			obs_source_release(src);
+		}
+	}
+
 	void Poll()
 	{
 		const float test = g_hurt_test.load();
@@ -3865,18 +4027,21 @@ private:
 			return;
 		}
 
+		QJsonObject o;
+		bool active = false;
 		QFile f(QDir::homePath() + QStringLiteral("/.skin-avatar-link/state.json"));
-		if (!f.open(QIODevice::ReadOnly)) {
-			g_link_hurt.store(0.f);
-			return;
+		if (f.open(QIODevice::ReadOnly)) {
+			o = QJsonDocument::fromJson(f.readAll()).object();
+			f.close();
+			const qint64 now = QDateTime::currentMSecsSinceEpoch();
+			const qint64 stamp = (qint64)o.value(QStringLiteral("time")).toDouble();
+			active = o.value(QStringLiteral("in_game")).toBool() && now - stamp <= 5000;
 		}
-		const QJsonObject o = QJsonDocument::fromJson(f.readAll()).object();
-		f.close();
 
-		const qint64 now = QDateTime::currentMSecsSinceEpoch();
-		const qint64 stamp = (qint64)o.value(QStringLiteral("time")).toDouble();
-		if (!o.value(QStringLiteral("in_game")).toBool() || now - stamp > 3000) {
+		if (!active) {
 			g_link_hurt.store(0.f);
+			const int none[4] = {0, 0, 0, 0};
+			Apply(QStringLiteral("off"), none, QString());
 			return;
 		}
 		g_link_hurt.store((float)std::clamp(o.value(QStringLiteral("hurt")).toDouble(), 0.0, 1.0));
@@ -3891,18 +4056,7 @@ private:
 				ch == QLatin1Char('_'))
 				hand.append(ch);
 		const QString sig = QStringLiteral("%1,%2,%3,%4,%5").arg(mats[0]).arg(mats[1]).arg(mats[2]).arg(mats[3]).arg(hand);
-		for (const QString &n : m_linked) {
-			if (m_applied.value(n) == sig) continue;
-			m_applied[n] = sig;
-			obs_source_t *src = obs_get_source_by_name(n.toUtf8().constData());
-			if (!src) continue;
-			obs_data_t *s = obs_source_get_settings(src);
-			for (int i = 0; i < 4; ++i) obs_data_set_int(s, kArmorKeys[i], mats[i]);
-			obs_data_set_string(s, "held_item", hand.toUtf8().constData());
-			obs_source_update(src, s);
-			obs_data_release(s);
-			obs_source_release(src);
-		}
+		Apply(sig, mats, hand);
 	}
 };
 
