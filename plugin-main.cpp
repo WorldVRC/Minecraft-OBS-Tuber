@@ -1427,7 +1427,7 @@ static bool is_handheld_item(const std::string &n)
 	static const char *const suffixes[] = {"_sword", "_pickaxe", "_axe", "_shovel", "_hoe", "_on_a_stick"};
 	for (const char *suf : suffixes)
 		if (ends_with(n, suf)) return true;
-	static const char *const exact[] = {"stick", "blaze_rod", "breeze_rod", "bone", "fishing_rod", "mace", "brush"};
+	static const char *const exact[] = {"stick", "blaze_rod", "breeze_rod", "bone", "fishing_rod", "mace", "brush", "crossbow"};
 	for (const char *e : exact)
 		if (n == e) return true;
 	return false;
@@ -1458,6 +1458,11 @@ struct HeldDisp { float rx, ry, rz, tx, ty, tz, s; };
 
 static HeldDisp held_disp(int mode, const std::string &n)
 {
+	// These are the vanilla third-person hand transforms for the items whose
+	// models are unusually oriented or whose generated sprite is used as a mesh.
+	if (n == "crossbow") return {-90.f, 0.f, -60.f, 2.f, 0.1f, -3.f, 0.9f};
+	if (n == "trident") return {0.f, 60.f, 0.f, 11.f, 17.f, -2.f, 1.f};
+	if (n == "spyglass") return {0.f, 0.f, 0.f, 0.f, -2.f, 0.f, 1.f};
 	if (mode == 4) return {0.f, 90.f, 0.f, 10.f, 6.f, -4.f, 1.f};
 	if (mode == 3) return {75.f, 45.f, 0.f, 0.f, 2.5f, 0.f, 0.375f};
 	if (mode == 1) {
@@ -1833,6 +1838,28 @@ void load_held(Avatar *a, int slot)
 	std::string base = a->item_dir;
 	if (base.back() != '/' && base.back() != '\\') base += '/';
 	const std::string n = h.name;
+
+	if (n == "crossbow") {
+		QImage crossbowImage;
+		const std::string crossbowPath = first_existing({base + "item/crossbow_standby.png",
+			base + "textures/item/crossbow_standby.png", base + "item/crossbow.png",
+			base + "textures/item/crossbow.png"}, crossbowImage);
+		if (!crossbowPath.empty()) {
+			h.tex = gs_texture_create_from_file(crossbowPath.c_str());
+			if (h.tex) {
+				h.w = crossbowImage.width();
+				h.h = std::min(crossbowImage.height(), crossbowImage.width());
+				h.texh = crossbowImage.height();
+				h.alpha.assign((size_t)h.w * h.h, 0);
+				for (int y = 0; y < h.h; ++y)
+					for (int x = 0; x < h.w; ++x)
+						h.alpha[(size_t)y * h.w + x] = crossbowImage.constScanLine(y)[(size_t)x * 4 + 3];
+				h.mode = 1;
+				h.specialKind = "crossbow";
+				return;
+			}
+		}
+	}
 
 	if (n == "shield") {
 		const std::string shield_paths[] = {base + "entity/shield_base_nopattern.png", base + "entity/shield/shield_base_nopattern.png",
@@ -3231,6 +3258,10 @@ void draw_scene(Avatar *a)
 			const bool left = slot == 1;
 			const float sd = left ? -1.f : 1.f;
 			const bool vanilla = a->held_style == 1;
+			// Crossbows use the vanilla 16x16 model-space sprite mesh even when
+			// the avatar is using the custom held-item style. This keeps the
+			// vanilla hand transform and the voxel mesh in the same coordinate space.
+			const bool vanillaMesh = vanilla || hi.name == "crossbow";
 			if (hi.mode == 5 && hi.is3D) {
 				struct FaceRef { const ModelElement *el; std::string side; const ModelFace *face; gs_texture_t *tex; };
 				std::vector<FaceRef> faces;
@@ -3253,7 +3284,7 @@ void draw_scene(Avatar *a)
 						HeldDisp dp=held_disp(2,hi.name);float rx=dp.rx,ry=dp.ry,rz=dp.rz,tx=dp.tx,ty=dp.ty,tz=dp.tz,sx=dp.s,sy=dp.s,sz=dp.s;
 						const char *displayKey=left?"thirdperson_lefthand":"thirdperson_righthand";
 						auto dit=hi.display.find(displayKey);if(dit==hi.display.end())dit=hi.display.find("thirdperson_righthand");
-						if(dit!=hi.display.end()){const DisplayTransform &d=dit->second;rx=d.rotation[0];ry=d.rotation[1];rz=d.rotation[2];tx=d.translation[0]*0.375f;ty=d.translation[1]*0.375f;tz=d.translation[2]*0.375f;sx=d.scale[0];sy=d.scale[1];sz=d.scale[2];}
+						if(dit!=hi.display.end()){const DisplayTransform &d=dit->second;rx=d.rotation[0];ry=d.rotation[1];rz=d.rotation[2];tx=d.translation[0]*(0.375f/16.f);ty=d.translation[1]*(0.375f/16.f);tz=d.translation[2]*(0.375f/16.f);sx=d.scale[0];sy=d.scale[1];sz=d.scale[2];}
 						const float deg=kPi/180.f;
 						gs_matrix_rotaa4f(1.f,0.f,0.f,kPi);gs_matrix_translate3f(0.f,-4.f,0.f);
 						gs_matrix_rotaa4f(1.f,0.f,0.f,-kPi*0.5f);gs_matrix_rotaa4f(0.f,1.f,0.f,kPi);
@@ -3264,7 +3295,7 @@ void draw_scene(Avatar *a)
 						gs_matrix_scale3f(sx*0.375f,sy*0.375f,sz*0.375f);
 						if (hi.hasItemTransform) {
 							const DisplayTransform &it = hi.itemTransform;
-						gs_matrix_translate3f(sd*it.translation[0]*0.375f, it.translation[1]*0.375f, it.translation[2]*0.375f);
+						gs_matrix_translate3f(sd*it.translation[0]*(0.375f/16.f), it.translation[1]*(0.375f/16.f), it.translation[2]*(0.375f/16.f));
 						gs_matrix_rotaa4f(0.f,1.f,0.f,sd*it.rotation[1]*deg);
 						gs_matrix_rotaa4f(1.f,0.f,0.f,it.rotation[0]*deg);
 						gs_matrix_rotaa4f(0.f,0.f,1.f,sd*it.rotation[2]*deg);
@@ -3290,8 +3321,8 @@ void draw_scene(Avatar *a)
 					root_in();upper_in();gs_matrix_translate3f(-sd*(4.f+aw/2.f),24.f,0.f);
 					gs_matrix_rotaa4f(1.f,0.f,0.f,left?larm:rarm);gs_matrix_rotaa4f(0.f,0.f,1.f,left?P.alz-0.03f:P.arz+0.03f);
 					gs_matrix_translate3f(0.f,-6.f,0.f);gs_matrix_rotaa4f(1.f,0.f,0.f,left?lelbow:relbow);gs_matrix_rotaa4f(0.f,0.f,1.f,left?P.fzl:P.fzr);
-					if(vanilla||hi.mode==4){const HeldDisp dp=held_disp(hi.mode,hi.name);const float dptz=(hi.mode==4&&left)?12.f:dp.tz;const float deg=kPi/180.f;gs_matrix_rotaa4f(1.f,0.f,0.f,kPi);gs_matrix_translate3f(0.f,-4.f,0.f);gs_matrix_rotaa4f(1.f,0.f,0.f,-kPi*0.5f);gs_matrix_rotaa4f(0.f,1.f,0.f,kPi);gs_matrix_translate3f(sd*1.f,2.f,-10.f);gs_matrix_translate3f(sd*dp.tx,dp.ty,dptz);gs_matrix_rotaa4f(1.f,0.f,0.f,dp.rx*deg);gs_matrix_rotaa4f(0.f,1.f,0.f,sd*dp.ry*deg);gs_matrix_rotaa4f(0.f,0.f,1.f,sd*dp.rz*deg);gs_matrix_scale3f(dp.s,dp.s,dp.s);gs_matrix_translate3f(-8.f,-8.f,-8.f);}else if(hi.mode==3)gs_matrix_translate3f(0.f,-3.f,3.f);else{gs_matrix_translate3f(0.f,-5.f,1.f);if(hi.mode==1)gs_matrix_rotaa4f(1.f,0.f,0.f,0.9f);}
-					gs_render_start(true);if(hi.mode==4)emit_shield(hi);else if(hi.mode==3)emit_item_cube(cp,vanilla);else if(hi.mode==1)emit_item_voxels(hi,13.6f,0.2f,0.8f,vanilla);else emit_item_voxels(hi,8.8f,0.5f,0.7f,vanilla);
+					if(vanilla||hi.mode==4||hi.name=="crossbow"||hi.name=="trident"){const HeldDisp dp=held_disp(hi.mode,hi.name);const float dptz=(hi.mode==4&&left)?12.f:dp.tz;const float deg=kPi/180.f;gs_matrix_rotaa4f(1.f,0.f,0.f,kPi);gs_matrix_translate3f(0.f,-4.f,0.f);gs_matrix_rotaa4f(1.f,0.f,0.f,-kPi*0.5f);gs_matrix_rotaa4f(0.f,1.f,0.f,kPi);gs_matrix_translate3f(sd*1.f,2.f,-10.f);gs_matrix_translate3f(sd*dp.tx,dp.ty,dptz);gs_matrix_rotaa4f(1.f,0.f,0.f,dp.rx*deg);gs_matrix_rotaa4f(0.f,1.f,0.f,sd*dp.ry*deg);gs_matrix_rotaa4f(0.f,0.f,1.f,sd*dp.rz*deg);gs_matrix_scale3f(dp.s,dp.s,dp.s);gs_matrix_translate3f(-8.f,-8.f,-8.f);}else if(hi.mode==3)gs_matrix_translate3f(0.f,-3.f,3.f);else{gs_matrix_translate3f(0.f,-5.f,1.f);if(hi.mode==1)gs_matrix_rotaa4f(1.f,0.f,0.f,0.9f);}
+					gs_render_start(true);if(hi.mode==4)emit_shield(hi);else if(hi.mode==3)emit_item_cube(cp,vanilla);else if(hi.mode==1)emit_item_voxels(hi,13.6f,0.2f,0.8f,vanillaMesh);else emit_item_voxels(hi,8.8f,0.5f,0.7f,vanillaMesh);
 					gs_vertbuffer_t *vb=gs_render_save();if(vb){gs_load_vertexbuffer(vb);gs_draw(GS_TRIS,0,0);gs_vertexbuffer_destroy(vb);}gs_matrix_pop();gs_matrix_pop();
 				}
 			}
@@ -4681,7 +4712,7 @@ static AssetResult assets_prepare(const QString &want)
 	if (ver.isEmpty()) {
 		const QStringList cached = QDir(base).entryList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Time);
 		for (const QString &c : cached) {
-			if (QFile::exists(base + QLatin1Char('/') + c + QStringLiteral("/.done5"))) {
+			if (QFile::exists(base + QLatin1Char('/') + c + QStringLiteral("/.done6"))) {
 				ver = c;
 				break;
 			}
@@ -4693,7 +4724,7 @@ static AssetResult assets_prepare(const QString &want)
 	}
 
 	const QString dest = base + QLatin1Char('/') + ver;
-	if (QFile::exists(dest + QStringLiteral("/.done5"))) {
+	if (QFile::exists(dest + QStringLiteral("/.done6"))) {
 		r.ok = true;
 		r.root = dest;
 		r.version = ver;
@@ -4748,7 +4779,7 @@ static AssetResult assets_prepare(const QString &want)
 		r.error = QStringLiteral("no textures were found in the client file");
 		return r;
 	}
-	QFile done(dest + QStringLiteral("/.done5"));
+	QFile done(dest + QStringLiteral("/.done6"));
 	if (done.open(QIODevice::WriteOnly)) {
 		done.write(QByteArray::number(count));
 		done.close();
