@@ -124,6 +124,7 @@ struct ModelFace {
 	std::string texture;
 	int rotation = 0;
 	bool explicitUV = false;
+	float uvScale = 16.f;
 };
 struct ModelElement {
 	float from[3] = {0.f, 0.f, 0.f};
@@ -196,10 +197,14 @@ struct HeldItem {
 	float tint[3] = {1.f, 1.f, 1.f};
 	bool tint_top = false;
 	bool is3D = false;
+	bool useAvatarSkin = false;
+	std::string specialKind;
 	std::vector<ModelElement> elements;
 	std::map<std::string, std::string> textureVariables;
 	std::map<std::string, gs_texture_t *> faceTextures;
 	std::map<std::string, DisplayTransform> display;
+	DisplayTransform itemTransform;
+	bool hasItemTransform = false;
 };
 
 struct Particle {
@@ -1397,8 +1402,12 @@ void clear_held(Avatar *a, int slot)
 	h.faceTextures.clear();
 	h.textureVariables.clear();
 	h.display.clear();
+	h.itemTransform = DisplayTransform{};
+	h.hasItemTransform = false;
 	h.elements.clear();
 	h.is3D = false;
+	h.useAvatarSkin = false;
+	h.specialKind.clear();
 }
 
 static bool ends_with(const std::string &s, const char *suf)
@@ -1470,7 +1479,13 @@ static bool parse_model_json(HeldItem &h, const std::string &path, const std::st
 		if(QFile::exists(QString::fromUtf8(pp.c_str()))) parse_model_json(h,pp,modelRoot,depth+1);
 	}
 	if(const JsonValue *tx=root.get("textures")) if(tx->type==JsonValue::OBJ){
-		for(const auto &kv:tx->obj) if(kv.second.type==JsonValue::STR) h.textureVariables[kv.first]=kv.second.str;
+		for(const auto &kv:tx->obj) {
+			if(kv.second.type==JsonValue::STR) h.textureVariables[kv.first]=kv.second.str;
+			else if(kv.second.type==JsonValue::OBJ) {
+				const JsonValue *sprite=kv.second.get("sprite");
+				if(sprite && sprite->type==JsonValue::STR) h.textureVariables[kv.first]=sprite->str;
+			}
+		}
 	}
 	if(const JsonValue *dp=root.get("display")) if(dp->type==JsonValue::OBJ){
 		for(const auto &kv:dp->obj){if(kv.second.type!=JsonValue::OBJ)continue;DisplayTransform d;
@@ -1499,11 +1514,258 @@ static gs_texture_t *model_texture(HeldItem &h,const std::string &ref,const std:
 	return nullptr;
 }
 
+
+static std::string model_id_path(std::string id)
+{
+	id = mc_strip_namespace(id);
+	while (!id.empty() && id[0] == '/') id.erase(id.begin());
+	return id;
+}
+
+static void add_model_box(HeldItem &h, const float from[3], const float to[3],
+                          const std::string &texture, float uvScale,
+                          const float uvRects[6][4] = nullptr)
+{
+	ModelElement e;
+	for (int i = 0; i < 3; ++i) { e.from[i] = from[i]; e.to[i] = to[i]; }
+	static const char *sides[6] = {"north", "south", "east", "west", "up", "down"};
+	for (int i = 0; i < 6; ++i) {
+		ModelFace f;
+		f.texture = texture;
+		f.uvScale = uvScale;
+		f.explicitUV = true;
+		if (uvRects) {
+			for (int j = 0; j < 4; ++j) f.uv[j] = uvRects[i][j];
+		} else {
+			f.uv[0] = 0.f; f.uv[1] = 0.f; f.uv[2] = uvScale; f.uv[3] = uvScale;
+		}
+		e.faces[sides[i]] = f;
+	}
+	h.elements.push_back(std::move(e));
+	h.is3D = true;
+}
+
+static void make_player_head_model(HeldItem &h)
+{
+	h.elements.clear();
+	h.useAvatarSkin = true;
+	h.specialKind = "player_head";
+	h.textureVariables["skin"] = "#avatar_skin";
+	const float from[3] = {4.f, 0.f, 4.f};
+	const float to[3] = {12.f, 8.f, 12.f};
+	ModelElement e;
+	for (int i = 0; i < 3; ++i) { e.from[i] = from[i]; e.to[i] = to[i]; }
+	const char *sides[6] = {"north", "south", "east", "west", "up", "down"};
+	const float uv[6][4] = {
+		{8.f,8.f,16.f,16.f}, {24.f,8.f,32.f,16.f},
+		{0.f,8.f,8.f,16.f}, {16.f,8.f,24.f,16.f},
+		{8.f,0.f,16.f,8.f}, {16.f,0.f,24.f,8.f}
+	};
+	for (int i = 0; i < 6; ++i) {
+		ModelFace f;
+		f.texture = "#avatar_skin";
+		f.uvScale = 64.f;
+		f.explicitUV = true;
+		for (int j = 0; j < 4; ++j) f.uv[j] = uv[i][j];
+		e.faces[sides[i]] = f;
+	}
+	h.elements.push_back(std::move(e));
+	h.mode = 5;
+	h.is3D = true;
+}
+
+static void make_chest_model(HeldItem &h, const std::string &texture)
+{
+	h.elements.clear();
+	h.specialKind = "chest";
+	h.textureVariables["chest"] = texture;
+	const float bodyFrom[3] = {1.f, 0.f, 1.f}, bodyTo[3] = {15.f, 10.f, 15.f};
+	const float bodyUV[6][4] = {
+		{14,19,28,29}, {28,19,42,29}, {0,19,14,29},
+		{42,19,56,29}, {14,29,28,43}, {28,29,42,43}
+	};
+	add_model_box(h, bodyFrom, bodyTo, "#chest", 64.f, bodyUV);
+	const float lidFrom[3] = {1.f, 10.f, 1.f}, lidTo[3] = {15.f, 14.f, 15.f};
+	const float lidUV[6][4] = {
+		{14,14,28,19}, {28,14,42,19}, {0,14,14,19},
+		{42,14,56,19}, {14,0,28,14}, {28,0,42,14}
+	};
+	add_model_box(h, lidFrom, lidTo, "#chest", 64.f, lidUV);
+	h.mode = 5;
+}
+
+static void make_trident_model(HeldItem &h)
+{
+	h.elements.clear();
+	h.specialKind = "trident";
+	h.textureVariables["trident"] = "minecraft:entity/trident";
+	const float shaftFrom[3] = {7.5f, 0.f, 7.5f}, shaftTo[3] = {8.5f, 15.f, 8.5f};
+	add_model_box(h, shaftFrom, shaftTo, "#trident", 32.f);
+	const float guardFrom[3] = {3.f, 13.f, 7.f}, guardTo[3] = {13.f, 14.f, 9.f};
+	add_model_box(h, guardFrom, guardTo, "#trident", 32.f);
+	const float leftFrom[3] = {3.f, 12.f, 7.f}, leftTo[3] = {4.f, 16.f, 9.f};
+	add_model_box(h, leftFrom, leftTo, "#trident", 32.f);
+	const float rightFrom[3] = {12.f, 12.f, 7.f}, rightTo[3] = {13.f, 16.f, 9.f};
+	add_model_box(h, rightFrom, rightTo, "#trident", 32.f);
+	h.mode = 5;
+}
+
+static bool resolve_item_model_node(HeldItem &h, const JsonValue &node,
+                                    const std::string &root, int depth = 0)
+{
+	if (depth > 16 || node.type != JsonValue::OBJ) return false;
+	if (const JsonValue *tr = node.get("transformation")) {
+		if (tr->type == JsonValue::OBJ) {
+			auto read3 = [&](const char *key, float *dst) {
+				const JsonValue *v = tr->get(key);
+				if (v && v->type == JsonValue::ARR && v->arr.size() == 3)
+					for (int i = 0; i < 3; ++i)
+						if (v->arr[i].type == JsonValue::NUM) dst[i] = (float)v->arr[i].n;
+			};
+			read3("rotation", h.itemTransform.rotation);
+			read3("translation", h.itemTransform.translation);
+			read3("scale", h.itemTransform.scale);
+			h.hasItemTransform = true;
+		}
+	}
+	std::string type = model_id_path(node.string("type"));
+	if (type == "model") {
+		const std::string model = node.string("model");
+		if (model.empty()) return false;
+		const std::string path = root + "/models/" + model_id_path(model) + ".json";
+		return QFile::exists(QString::fromUtf8(path.c_str())) &&
+		       parse_model_json(h, path, root + "/models");
+	}
+	if (type == "composite") {
+		const JsonValue *models = node.get("models");
+		if (!models || models->type != JsonValue::ARR) return false;
+		bool any = false;
+		for (const JsonValue &child : models->arr) {
+			HeldItem part;
+			if (!resolve_item_model_node(part, child, root, depth + 1)) continue;
+			h.elements.insert(h.elements.end(), part.elements.begin(), part.elements.end());
+			h.textureVariables.insert(part.textureVariables.begin(), part.textureVariables.end());
+			h.display.insert(part.display.begin(), part.display.end());
+			if (part.hasItemTransform) {
+				h.itemTransform = part.itemTransform;
+				h.hasItemTransform = true;
+			}
+			any = true;
+		}
+		h.is3D = any;
+		return any;
+	}
+	if (type == "select" || type == "range_dispatch") {
+		const JsonValue *fallback = node.get("fallback");
+		if (fallback && resolve_item_model_node(h, *fallback, root, depth + 1)) return true;
+		const JsonValue *cases = node.get("cases");
+		if (cases && cases->type == JsonValue::ARR) {
+			for (const JsonValue &entry : cases->arr) {
+				const JsonValue *child = entry.get("model");
+				if (child && resolve_item_model_node(h, *child, root, depth + 1)) return true;
+			}
+		}
+		const JsonValue *entries = node.get("entries");
+		if (entries && entries->type == JsonValue::ARR) {
+			for (const JsonValue &entry : entries->arr) {
+				const JsonValue *child = entry.get("model");
+				if (child && resolve_item_model_node(h, *child, root, depth + 1)) return true;
+			}
+		}
+		return false;
+	}
+	if (type == "condition") {
+		const JsonValue *child = node.get("on_false");
+		if (!child) child = node.get("on_true");
+		return child && resolve_item_model_node(h, *child, root, depth + 1);
+	}
+	if (type == "empty") return false;
+	if (type == "special") {
+		const JsonValue *special = node.get("model");
+		if (!special || special->type != JsonValue::OBJ) return false;
+		const std::string specialType = model_id_path(special->string("type"));
+		const std::string base = node.string("base");
+		if (!base.empty()) {
+			const std::string basePath = root + "/models/" + model_id_path(base) + ".json";
+			if (QFile::exists(QString::fromUtf8(basePath.c_str())))
+				parse_model_json(h, basePath, root + "/models");
+		}
+		if (specialType == "player_head") {
+			make_player_head_model(h);
+			return true;
+		}
+		if (specialType == "head") {
+			const std::string kind = special->string("kind", "skeleton");
+			std::string tex = special->string("texture");
+			if (tex.empty()) {
+				if (kind == "wither_skeleton") tex = "entity/wither_skeleton/wither_skeleton";
+				else if (kind == "zombie") tex = "entity/zombie/zombie";
+				else if (kind == "creeper") tex = "entity/creeper/creeper";
+				else if (kind == "piglin") tex = "entity/piglin/piglin";
+				else if (kind == "dragon") tex = "entity/enderdragon/dragon";
+				else tex = "entity/skeleton/skeleton";
+			} else {
+				tex = mc_strip_namespace(tex);
+				if (tex.rfind("entity/", 0) != 0) tex = "entity/" + tex;
+			}
+			h.textureVariables["head"] = "minecraft:" + tex;
+			const float from[3] = {4.f, 0.f, 4.f}, to[3] = {12.f, 8.f, 12.f};
+			const float uv[6][4] = {
+				{8,8,16,16}, {24,8,32,16}, {0,8,8,16},
+				{16,8,24,16}, {8,0,16,8}, {16,0,24,8}
+			};
+			add_model_box(h, from, to, "#head", 64.f, uv);
+			h.mode = 5;
+			return true;
+		}
+		if (specialType == "chest") {
+			std::string tex = mc_strip_namespace(special->string("texture", "normal"));
+			if (tex.rfind("entity/chest/", 0) != 0) {
+				if (tex.rfind("chest/", 0) == 0) tex = "entity/" + tex;
+				else tex = "entity/chest/" + tex;
+			}
+			tex = "minecraft:" + tex;
+			make_chest_model(h, tex);
+			return true;
+		}
+		if (specialType == "trident") {
+			make_trident_model(h);
+			return true;
+		}
+		return !h.elements.empty();
+	}
+	return false;
+}
+
+static bool load_item_definition(HeldItem &h, const std::string &root)
+{
+	const std::string path = root + "/items/" + model_id_path(h.name) + ".json";
+	std::ifstream f(path, std::ios::binary);
+	if (!f) return false;
+	std::ostringstream ss;
+	ss << f.rdbuf();
+	const std::string data = ss.str();
+	JsonValue def;
+	JsonParser parser(data);
+	if (!parser.parse(def)) return false;
+	const JsonValue *model = def.get("model");
+	if (!model) return false;
+	h.elements.clear();
+	h.textureVariables.clear();
+	h.display.clear();
+	h.is3D = false;
+	if (!resolve_item_model_node(h, *model, root)) return false;
+	if (h.is3D) h.mode = 5;
+	return h.is3D;
+}
+
 void load_held(Avatar *a, int slot)
 {
 	clear_held(a, slot);
 	HeldItem &h = a->held[slot];
 	if (h.name.empty() || a->item_dir.empty()) return;
+
+	if (load_item_definition(h, a->item_dir)) return;
 
 	static const std::map<std::string, std::string> models = {
 		{"trident", "item/trident_in_hand"}, {"spyglass", "item/spyglass_in_hand"},
@@ -1516,11 +1778,9 @@ void load_held(Avatar *a, int slot)
 		const std::string modelPath=a->item_dir+"/models/"+modelIt->second+".json";
 		if(QFile::exists(QString::fromUtf8(modelPath.c_str())) && parse_model_json(h,modelPath,a->item_dir+"/models")) {h.mode=5;return;}
 	}
-	if(h.name=="player_head"){
-		ModelElement head;head.from[0]=4.f;head.from[1]=0.f;head.from[2]=4.f;head.to[0]=12.f;head.to[1]=8.f;head.to[2]=12.f;
-		auto face=[&](const char *side,float u0,float v0,float u1,float v1){ModelFace f;f.uv[0]=u0;f.uv[1]=v0;f.uv[2]=u1;f.uv[3]=v1;f.explicitUV=true;f.texture="#skin";head.faces[side]=f;};
-		face("north",8.f,8.f,16.f,16.f);face("south",24.f,8.f,32.f,16.f);face("east",0.f,8.f,8.f,16.f);face("west",16.f,8.f,24.f,16.f);face("up",8.f,0.f,16.f,8.f);face("down",16.f,0.f,24.f,8.f);
-		h.elements.push_back(head);h.textureVariables["skin"]="minecraft:item/player_head";h.mode=5;h.is3D=true;return;
+	if (h.name == "player_head") {
+		make_player_head_model(h);
+		return;
 	}
 
 	std::string base = a->item_dir;
@@ -1682,8 +1942,9 @@ static void emit_model_face(const ModelElement &el,const std::string &side,const
 	else if(side=="up"){uv[0]=el.from[0];uv[1]=el.from[2];uv[2]=el.to[0];uv[3]=el.to[2];}
 	else{uv[0]=el.from[0];uv[1]=16.f-el.to[2];uv[2]=el.to[0];uv[3]=16.f-el.from[2];}
 	V3 p[4];for(int i=0;i<4;i++)p[i]={c[ids[i]][0]-8.f,c[ids[i]][1]-8.f,c[ids[i]][2]-8.f};
-	float u[4]={uv[0]/16.f,uv[2]/16.f,uv[2]/16.f,uv[0]/16.f};
-	float v[4]={uv[1]/16.f,uv[1]/16.f,uv[3]/16.f,uv[3]/16.f};
+	const float uvScale = std::max(1.f, mf.uvScale);
+	float u[4]={uv[0]/uvScale,uv[2]/uvScale,uv[2]/uvScale,uv[0]/uvScale};
+	float v[4]={uv[1]/uvScale,uv[1]/uvScale,uv[3]/uvScale,uv[3]/uvScale};
 	int turns=((mf.rotation%360)+360)%360/90;
 	for(int r=0;r<turns;r++){float ou[4],ov[4];for(int i=0;i<4;i++){ou[i]=u[(i+3)%4];ov[i]=v[(i+3)%4];}std::copy(ou,ou+4,u);std::copy(ov,ov+4,v);}
 	tri_vert(p[0],u[0],v[0]);tri_vert(p[1],u[1],v[1]);tri_vert(p[2],u[2],v[2]);
@@ -2729,7 +2990,9 @@ void draw_scene(Avatar *a)
 				struct FaceRef { const ModelElement *el; std::string side; const ModelFace *face; gs_texture_t *tex; };
 				std::vector<FaceRef> faces;
 				for (const ModelElement &el : hi.elements) for (const auto &fk : el.faces) {
-					gs_texture_t *tx = model_texture(const_cast<HeldItem &>(hi), fk.second.texture, a->item_dir);
+					gs_texture_t *tx = (fk.second.texture == "#avatar_skin" || hi.useAvatarSkin)
+						? a->skin_texture
+						: model_texture(const_cast<HeldItem &>(hi), fk.second.texture, a->item_dir);
 					if (tx) faces.push_back({&el,fk.first,&fk.second,tx});
 				}
 				for (const FaceRef &fr : faces) {
@@ -2751,7 +3014,16 @@ void draw_scene(Avatar *a)
 						gs_matrix_rotaa4f(1.f,0.f,0.f,-kPi*0.5f);gs_matrix_rotaa4f(0.f,1.f,0.f,kPi);
 						gs_matrix_translate3f(sd*1.f,2.f,-10.f);gs_matrix_translate3f(sd*tx,ty,tz);
 						gs_matrix_rotaa4f(1.f,0.f,0.f,rx*deg);gs_matrix_rotaa4f(0.f,1.f,0.f,sd*ry*deg);gs_matrix_rotaa4f(0.f,0.f,1.f,sd*rz*deg);
-						gs_matrix_scale3f(sx*0.375f,sy*0.375f,sz*0.375f);gs_matrix_translate3f(-8.f,-8.f,-8.f);
+						gs_matrix_scale3f(sx*0.375f,sy*0.375f,sz*0.375f);
+						if (hi.hasItemTransform) {
+							const DisplayTransform &it = hi.itemTransform;
+						gs_matrix_translate3f(sd*it.translation[0]*0.375f, it.translation[1]*0.375f, it.translation[2]*0.375f);
+						gs_matrix_rotaa4f(1.f,0.f,0.f,it.rotation[0]*deg);
+						gs_matrix_rotaa4f(0.f,1.f,0.f,sd*it.rotation[1]*deg);
+						gs_matrix_rotaa4f(0.f,0.f,1.f,sd*it.rotation[2]*deg);
+						gs_matrix_scale3f(it.scale[0],it.scale[1],it.scale[2]);
+						}
+						gs_matrix_translate3f(-8.f,-8.f,-8.f);
 						gs_render_start(true);emit_model_face(*fr.el,fr.side,*fr.face);
 						gs_vertbuffer_t *vb=gs_render_save();if(vb){gs_load_vertexbuffer(vb);gs_draw(GS_TRIS,0,0);gs_vertexbuffer_destroy(vb);}
 						gs_matrix_pop();gs_matrix_pop();
@@ -4034,7 +4306,13 @@ static bool zip_extract_textures(const QByteArray &zip, const QString &out_dir, 
 	static const char *const kTextureRoot = "assets/minecraft/textures/";
 	static const char *const kModelRoot = "assets/minecraft/models/";
 	static const char *const kItemsRoot = "assets/minecraft/items/";
-	static const char *const kWanted[] = {"item/", "block/", "entity/equipment/", "entity/shield", "models/armor/", "particle/"};
+	static const char *const kWanted[] = {
+		"item/", "block/", "entity/equipment/", "entity/shield",
+		"entity/chest/", "entity/skeleton/", "entity/wither_skeleton/",
+		"entity/zombie/", "entity/creeper/", "entity/piglin/",
+		"entity/enderdragon/", "entity/trident",
+		"models/armor/", "particle/"
+	};
 	count = 0;
 	const uchar *d = reinterpret_cast<const uchar *>(zip.constData());
 	const qint64 n = zip.size();
@@ -4155,7 +4433,7 @@ static AssetResult assets_prepare(const QString &want)
 	if (ver.isEmpty()) {
 		const QStringList cached = QDir(base).entryList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Time);
 		for (const QString &c : cached) {
-			if (QFile::exists(base + QLatin1Char('/') + c + QStringLiteral("/.done3"))) {
+			if (QFile::exists(base + QLatin1Char('/') + c + QStringLiteral("/.done4"))) {
 				ver = c;
 				break;
 			}
@@ -4167,7 +4445,7 @@ static AssetResult assets_prepare(const QString &want)
 	}
 
 	const QString dest = base + QLatin1Char('/') + ver;
-	if (QFile::exists(dest + QStringLiteral("/.done3"))) {
+	if (QFile::exists(dest + QStringLiteral("/.done4"))) {
 		r.ok = true;
 		r.root = dest;
 		r.version = ver;
@@ -4222,7 +4500,7 @@ static AssetResult assets_prepare(const QString &want)
 		r.error = QStringLiteral("no textures were found in the client file");
 		return r;
 	}
-	QFile done(dest + QStringLiteral("/.done3"));
+	QFile done(dest + QStringLiteral("/.done4"));
 	if (done.open(QIODevice::WriteOnly)) {
 		done.write(QByteArray::number(count));
 		done.close();
