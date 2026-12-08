@@ -1515,7 +1515,7 @@ static gs_texture_t *model_texture(HeldItem &h,const std::string &ref,const std:
 	if(ref.empty()||depth>10)return nullptr;
 	if(ref[0]=='#'){const std::string key=ref.substr(1);auto c=h.faceTextures.find("var:"+key);if(c!=h.faceTextures.end())return c->second;auto i=h.textureVariables.find(key);if(i==h.textureVariables.end())return nullptr;gs_texture_t *t=model_texture(h,i->second,root,depth+1);h.faceTextures["var:"+key]=t;return t;}
 	const std::string base=mc_strip_namespace(ref);auto c=h.faceTextures.find("path:"+base);if(c!=h.faceTextures.end())return c->second;
-	const std::string paths[]={root+"/"+base+".png",root+"/item/"+base+".png",root+"/block/"+base+".png"};
+	const std::string paths[]={root+"/"+base+".png",root+"/textures/"+base+".png",root+"/item/"+base+".png",root+"/block/"+base+".png"};
 	for(const std::string &p:paths)if(QFile::exists(QString::fromUtf8(p.c_str()))){gs_texture_t *t=gs_texture_create_from_file(p.c_str());if(t){h.faceTextures["path:"+base]=t;return t;}}
 	return nullptr;
 }
@@ -1739,6 +1739,15 @@ static bool resolve_item_model_node(HeldItem &h, const JsonValue &node,
 		if (specialType == "trident") {
 			make_trident_model(h);
 			return true;
+		}
+		// Crossbows and spyglasses use Minecraft's special-item renderer, but
+		// their item definitions still provide a vanilla base model. Keep that
+		// downloaded geometry and its display transform instead of falling back
+		// to a flat inventory sprite.
+		if (specialType == "crossbow" || specialType == "spyglass") {
+			h.specialKind = specialType;
+			h.mode = 5;
+			return !h.elements.empty();
 		}
 		return !h.elements.empty();
 	}
@@ -2121,7 +2130,7 @@ static void draw_held_model(Avatar *a, HeldItem &h,
 	// Group faces by texture.
 	struct FaceRef { const ModelElement *el; std::string side; ModelFace face; };
 	std::map<gs_texture_t *, std::vector<FaceRef>> batches;
-	const std::string root = a->item_dir + "/textures";
+	const std::string root = a->item_dir;
 	for (const ModelElement &el : h.elements) {
 		for (const auto &fk : el.faces) {
 			gs_texture_t *tex = nullptr;
@@ -3219,18 +3228,20 @@ void draw_scene(Avatar *a)
 						gs_matrix_rotaa4f(1.f,0.f,0.f,kPi);gs_matrix_translate3f(0.f,-4.f,0.f);
 						gs_matrix_rotaa4f(1.f,0.f,0.f,-kPi*0.5f);gs_matrix_rotaa4f(0.f,1.f,0.f,kPi);
 						gs_matrix_translate3f(sd*1.f,2.f,-10.f);gs_matrix_translate3f(sd*tx,ty,tz);
-						gs_matrix_rotaa4f(1.f,0.f,0.f,rx*deg);gs_matrix_rotaa4f(0.f,1.f,0.f,sd*ry*deg);gs_matrix_rotaa4f(0.f,0.f,1.f,sd*rz*deg);
+						// OBS matrix calls post-multiply. Call Y, X, Z so vertices
+						// receive Minecraft's Z -> X -> Y display rotation order.
+						gs_matrix_rotaa4f(0.f,1.f,0.f,sd*ry*deg);gs_matrix_rotaa4f(1.f,0.f,0.f,rx*deg);gs_matrix_rotaa4f(0.f,0.f,1.f,sd*rz*deg);
 						gs_matrix_scale3f(sx*0.375f,sy*0.375f,sz*0.375f);
 						if (hi.hasItemTransform) {
 							const DisplayTransform &it = hi.itemTransform;
 						gs_matrix_translate3f(sd*it.translation[0]*0.375f, it.translation[1]*0.375f, it.translation[2]*0.375f);
-						gs_matrix_rotaa4f(1.f,0.f,0.f,it.rotation[0]*deg);
 						gs_matrix_rotaa4f(0.f,1.f,0.f,sd*it.rotation[1]*deg);
+						gs_matrix_rotaa4f(1.f,0.f,0.f,it.rotation[0]*deg);
 						gs_matrix_rotaa4f(0.f,0.f,1.f,sd*it.rotation[2]*deg);
 						gs_matrix_scale3f(it.scale[0],it.scale[1],it.scale[2]);
 						}
-						// emit_model_face() already converts Minecraft 0..16 model coordinates
-						// into a centered -8..8 coordinate system. Do not center a second time.
+						// emit_model_face() already centres 0..16 model coordinates
+						// around the item origin. A second -8 offset displaces every model.
 						gs_render_start(true);emit_model_face(*fr.el,fr.side,*fr.face);
 						gs_vertbuffer_t *vb=gs_render_save();if(vb){gs_load_vertexbuffer(vb);gs_draw(GS_TRIS,0,0);gs_vertexbuffer_destroy(vb);}
 						gs_matrix_pop();gs_matrix_pop();
@@ -4517,13 +4528,6 @@ static bool zip_extract_textures(const QByteArray &zip, const QString &out_dir, 
 	static const char *const kTextureRoot = "assets/minecraft/textures/";
 	static const char *const kModelRoot = "assets/minecraft/models/";
 	static const char *const kItemsRoot = "assets/minecraft/items/";
-	static const char *const kWanted[] = {
-		"item/", "block/", "entity/equipment/", "entity/shield",
-		"entity/chest/", "entity/skeleton/", "entity/wither_skeleton/",
-		"entity/zombie/", "entity/creeper/", "entity/piglin/",
-		"entity/enderdragon/", "entity/trident",
-		"models/armor/", "particle/"
-	};
 	count = 0;
 	const uchar *d = reinterpret_cast<const uchar *>(zip.constData());
 	const qint64 n = zip.size();
@@ -4574,8 +4578,11 @@ static bool zip_extract_textures(const QByteArray &zip, const QString &out_dir, 
 		QString rel;
 		bool wanted = false;
 		if (name.startsWith(QLatin1String(kTextureRoot)) && name.endsWith(QLatin1String(".png"))) {
+			// Item and block models can reference textures outside the old
+			// hand-picked folders (mob heads, decorated pots, special items, etc.).
+			// Keep every vanilla PNG so every downloaded model can resolve its texture.
 			rel = name.mid((int)std::strlen(kTextureRoot));
-			for (const char *w : kWanted) if (rel.startsWith(QLatin1String(w))) wanted = true;
+			wanted = true;
 		} else if (name.startsWith(QLatin1String(kModelRoot)) && name.endsWith(QLatin1String(".json"))) {
 			rel = QStringLiteral("models/") + name.mid((int)std::strlen(kModelRoot)); wanted = true;
 		} else if (name.startsWith(QLatin1String(kItemsRoot)) && name.endsWith(QLatin1String(".json"))) {
@@ -4644,7 +4651,7 @@ static AssetResult assets_prepare(const QString &want)
 	if (ver.isEmpty()) {
 		const QStringList cached = QDir(base).entryList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Time);
 		for (const QString &c : cached) {
-			if (QFile::exists(base + QLatin1Char('/') + c + QStringLiteral("/.done4"))) {
+			if (QFile::exists(base + QLatin1Char('/') + c + QStringLiteral("/.done5"))) {
 				ver = c;
 				break;
 			}
@@ -4656,7 +4663,7 @@ static AssetResult assets_prepare(const QString &want)
 	}
 
 	const QString dest = base + QLatin1Char('/') + ver;
-	if (QFile::exists(dest + QStringLiteral("/.done4"))) {
+	if (QFile::exists(dest + QStringLiteral("/.done5"))) {
 		r.ok = true;
 		r.root = dest;
 		r.version = ver;
@@ -4711,7 +4718,7 @@ static AssetResult assets_prepare(const QString &want)
 		r.error = QStringLiteral("no textures were found in the client file");
 		return r;
 	}
-	QFile done(dest + QStringLiteral("/.done4"));
+	QFile done(dest + QStringLiteral("/.done5"));
 	if (done.open(QIODevice::WriteOnly)) {
 		done.write(QByteArray::number(count));
 		done.close();
