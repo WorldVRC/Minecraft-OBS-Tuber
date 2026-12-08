@@ -3229,7 +3229,8 @@ void draw_scene(Avatar *a)
 						gs_matrix_rotaa4f(0.f,0.f,1.f,sd*it.rotation[2]*deg);
 						gs_matrix_scale3f(it.scale[0],it.scale[1],it.scale[2]);
 						}
-						gs_matrix_translate3f(-8.f,-8.f,-8.f);
+						// emit_model_face() already converts Minecraft 0..16 model coordinates
+						// into a centered -8..8 coordinate system. Do not center a second time.
 						gs_render_start(true);emit_model_face(*fr.el,fr.side,*fr.face);
 						gs_vertbuffer_t *vb=gs_render_save();if(vb){gs_load_vertexbuffer(vb);gs_draw(GS_TRIS,0,0);gs_vertexbuffer_destroy(vb);}
 						gs_matrix_pop();gs_matrix_pop();
