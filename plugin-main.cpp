@@ -1359,6 +1359,7 @@ struct HeldDisp { float rx, ry, rz, tx, ty, tz, s; };
 
 static HeldDisp held_disp(int mode, const std::string &n)
 {
+	if (mode == 4) return {0.f, 90.f, 0.f, 10.f, 6.f, -4.f, 1.f};
 	if (mode == 3) return {75.f, 45.f, 0.f, 0.f, 2.5f, 0.f, 0.375f};
 	if (mode == 1) {
 		if (n == "fishing_rod" || ends_with(n, "_on_a_stick")) return {0.f, 90.f, 55.f, 0.f, 4.f, 2.5f, 0.85f};
@@ -1377,6 +1378,24 @@ void load_held(Avatar *a, int slot)
 	std::string base = a->item_dir;
 	if (base.back() != '/' && base.back() != '\\') base += '/';
 	const std::string n = h.name;
+
+	if (n == "shield") {
+		const std::string shield_paths[] = {base + "entity/shield_base_nopattern.png", base + "entity/shield/shield_base_nopattern.png",
+											base + "textures/entity/shield_base_nopattern.png",
+											base + "textures/entity/shield/shield_base_nopattern.png"};
+		for (const std::string &sp : shield_paths) {
+			gs_texture_t *st = gs_texture_create_from_file(sp.c_str());
+			if (!st) continue;
+			h.tex = st;
+			h.w = (int)gs_texture_get_width(st);
+			h.h = (int)gs_texture_get_height(st);
+			h.texh = h.h;
+			h.mode = 4;
+			return;
+		}
+		obs_log(LOG_INFO, "[skin-avatar] no shield texture found (needs textures/entity/shield_base_nopattern.png)");
+		return;
+	}
 
 	auto first_existing = [&](const std::vector<std::string> &paths, QImage &img) -> std::string {
 		for (const std::string &p : paths)
@@ -1474,6 +1493,13 @@ void emit_item_voxels(const HeldItem &h, float length, float gxf, float gyf, boo
 			if (!solid(px + 1, py)) q({x1, y1, z1}, {x1, y1, z0}, {x1, y0, z0}, {x1, y0, z1});
 		}
 	}
+}
+
+void emit_shield(const HeldItem &h)
+{
+	const TexInfo t = {(float)h.w, (float)h.texh, (float)h.w / 64.f};
+	emit_box(t, 0.f, 0.f, 12.f, 22.f, 1.f, {0.f, 0.f, 1.5f}, 0.f, false);
+	emit_box(t, 26.f, 0.f, 2.f, 6.f, 6.f, {0.f, 0.f, -2.f}, 0.f, false);
 }
 
 void emit_item_cube(int which, bool vanilla)
@@ -2547,15 +2573,16 @@ void draw_scene(Avatar *a)
 					gs_matrix_translate3f(0.f, -6.f, 0.f);
 					gs_matrix_rotaa4f(1.f, 0.f, 0.f, left ? lelbow : relbow);
 					gs_matrix_rotaa4f(0.f, 0.f, 1.f, left ? P.fzl : P.fzr);
-					if (vanilla) {
+					if (vanilla || hi.mode == 4) {
 						const HeldDisp dp = held_disp(hi.mode, hi.name);
+						const float dptz = (hi.mode == 4 && left) ? 12.f : dp.tz;
 						const float deg = kPi / 180.f;
 						gs_matrix_rotaa4f(1.f, 0.f, 0.f, kPi);
 						gs_matrix_translate3f(0.f, -4.f, 0.f);
 						gs_matrix_rotaa4f(1.f, 0.f, 0.f, -kPi * 0.5f);
 						gs_matrix_rotaa4f(0.f, 1.f, 0.f, kPi);
 						gs_matrix_translate3f(sd * 1.f, 2.f, -10.f);
-						gs_matrix_translate3f(sd * dp.tx, dp.ty, dp.tz);
+						gs_matrix_translate3f(sd * dp.tx, dp.ty, dptz);
 						gs_matrix_rotaa4f(1.f, 0.f, 0.f, dp.rx * deg);
 						gs_matrix_rotaa4f(0.f, 1.f, 0.f, sd * dp.ry * deg);
 						gs_matrix_rotaa4f(0.f, 0.f, 1.f, sd * dp.rz * deg);
@@ -2568,7 +2595,8 @@ void draw_scene(Avatar *a)
 						if (hi.mode == 1) gs_matrix_rotaa4f(1.f, 0.f, 0.f, 0.9f);
 					}
 					gs_render_start(true);
-					if (hi.mode == 3) emit_item_cube(cp, vanilla);
+					if (hi.mode == 4) emit_shield(hi);
+					else if (hi.mode == 3) emit_item_cube(cp, vanilla);
 					else if (hi.mode == 1) emit_item_voxels(hi, 13.6f, 0.2f, 0.8f, vanilla);
 					else emit_item_voxels(hi, 8.8f, 0.5f, 0.7f, vanilla);
 					gs_vertbuffer_t *vb = gs_render_save();
@@ -3838,7 +3866,7 @@ static quint32 zip_u32(const uchar *p)
 static bool zip_extract_textures(const QByteArray &zip, const QString &out_dir, int &count, QString &err)
 {
 	static const char *const kRoot = "assets/minecraft/textures/";
-	static const char *const kWanted[] = {"item/", "block/", "entity/equipment/", "models/armor/", "particle/"};
+	static const char *const kWanted[] = {"item/", "block/", "entity/equipment/", "entity/shield", "models/armor/", "particle/"};
 	count = 0;
 	const uchar *d = reinterpret_cast<const uchar *>(zip.constData());
 	const qint64 n = zip.size();
@@ -3955,7 +3983,7 @@ static AssetResult assets_prepare(const QString &want)
 	if (ver.isEmpty()) {
 		const QStringList cached = QDir(base).entryList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Time);
 		for (const QString &c : cached) {
-			if (QFile::exists(base + QLatin1Char('/') + c + QStringLiteral("/.done"))) {
+			if (QFile::exists(base + QLatin1Char('/') + c + QStringLiteral("/.done2"))) {
 				ver = c;
 				break;
 			}
@@ -3967,7 +3995,7 @@ static AssetResult assets_prepare(const QString &want)
 	}
 
 	const QString dest = base + QLatin1Char('/') + ver;
-	if (QFile::exists(dest + QStringLiteral("/.done"))) {
+	if (QFile::exists(dest + QStringLiteral("/.done2"))) {
 		r.ok = true;
 		r.root = dest;
 		r.version = ver;
@@ -4022,7 +4050,7 @@ static AssetResult assets_prepare(const QString &want)
 		r.error = QStringLiteral("no textures were found in the client file");
 		return r;
 	}
-	QFile done(dest + QStringLiteral("/.done"));
+	QFile done(dest + QStringLiteral("/.done2"));
 	if (done.open(QIODevice::WriteOnly)) {
 		done.write(QByteArray::number(count));
 		done.close();
