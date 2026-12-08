@@ -265,6 +265,12 @@ VertInOut VSTint(VertInOut vert_in)
 float4 PSTint(VertInOut vert_in) : TARGET
 {
 	float4 c = image.Sample(def_sampler, vert_in.uv);
+
+	// Transparent texels must not write to the depth buffer. Discard them
+	// before the fragment reaches the depth/blend stages, while preserving
+	// partially transparent texels for antialiasing and translucent effects.
+	clip(c.a - 0.01);
+
 	float2 g = vert_in.uv * 8.0;
 	float b1 = 0.5 + 0.5 * sin((g.x + g.y * 0.5) * 6.2831853 + glint_time * 2.2);
 	float b2 = 0.5 + 0.5 * sin((g.y - g.x * 0.4) * 5.0 - glint_time * 1.5);
@@ -2762,7 +2768,10 @@ void draw_scene(Avatar *a)
 	float cur_base[3] = {1.f, 1.f, 1.f};
 
 	auto bind = [&](gs_texture_t *tx, bool foil, float r = 1.f, float g = 1.f, float b = 1.f) {
-		const bool use_fx = a->fx_effect && (hurt > 0.01f || foil || lighting);
+		// Always use the avatar texture shader when available. Besides tinting,
+		// it alpha-discards fully transparent texels so invisible parts of an
+		// outer skin/armor texture cannot occlude geometry behind them.
+		const bool use_fx = a->fx_effect != nullptr;
 		if (!use_fx) {
 			cur_eff = eff;
 			cur_tint_p = nullptr;
