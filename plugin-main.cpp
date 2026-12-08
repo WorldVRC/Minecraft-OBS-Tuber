@@ -3409,11 +3409,9 @@ void draw_scene(Avatar *a)
 
 	draw_particles(-1e9f, 0.f);
 
-	// Textured skin/armor overlays contain transparent texels. Keep depth
-	// testing enabled, but do not let transparent texels write depth and
-	// incorrectly hide geometry rendered behind them. The base skin has
-	// already populated the depth buffer, so it still provides occlusion.
-	gs_enable_depth_write(false);
+	// OBS 31.1.1 does not expose a public depth-write toggle. Keep the
+	// normal depth state here; transparent overlays need alpha-tested
+	// rendering to avoid transparent texels affecting depth.
 	if (a->show_outer_layer) {
 		bind(a->skin_texture, false);
 		while (gs_effect_loop(cur_eff, "Draw")) {
@@ -3433,8 +3431,7 @@ void draw_scene(Avatar *a)
 	for (int slot = 0; slot < 4; ++slot)
 		if (a->armor_tex[slot]) armor_draw(slot);
 
-	// Held items and later scene elements retain normal depth writes.
-	gs_enable_depth_write(true);
+	// Held items continue with the normal OBS depth state.
 	held_draw();
 
 	draw_particles(0.f, 1e9f);
