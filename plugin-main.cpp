@@ -1782,7 +1782,37 @@ void load_held(Avatar *a, int slot)
 	HeldItem &h = a->held[slot];
 	if (h.name.empty() || a->item_dir.empty()) return;
 
-	if (load_item_definition(h, a->item_dir)) return;
+	if (load_item_definition(h, a->item_dir)) {
+		// A parsed item definition is not enough to guarantee that it can be
+		// drawn: some modern item definitions resolve to models whose texture
+		// references are unsupported or absent from the downloaded asset tree.
+		// Only keep the 3D path if at least one face can actually bind a texture;
+		// otherwise continue into the legacy texture fallback below.
+		bool hasRenderableFace = false;
+		for (const ModelElement &el : h.elements) {
+			for (const auto &fk : el.faces) {
+				if (fk.second.texture == "#avatar_skin" ||
+				    model_texture(h, fk.second.texture, a->item_dir)) {
+					hasRenderableFace = true;
+					break;
+				}
+			}
+			if (hasRenderableFace) break;
+		}
+		if (hasRenderableFace) return;
+		for (auto &kv : h.faceTextures)
+			if (kv.second) gs_texture_destroy(kv.second);
+		h.faceTextures.clear();
+		h.elements.clear();
+		h.textureVariables.clear();
+		h.display.clear();
+		h.itemTransform = DisplayTransform{};
+		h.hasItemTransform = false;
+		h.is3D = false;
+		h.mode = 0;
+		h.specialKind.clear();
+		h.useAvatarSkin = false;
+	}
 
 	static const std::map<std::string, std::string> models = {
 		{"trident", "item/trident_in_hand"}, {"spyglass", "item/spyglass_in_hand"},
