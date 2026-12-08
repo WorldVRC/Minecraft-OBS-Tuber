@@ -1,9 +1,10 @@
 #include <obs-module.h>
 #include <obs-frontend-api.h>
 #include <graphics/graphics.h>
-#include <graphics/matrix4.h>
 #include <graphics/image-file.h>
+#include <graphics/vec3.h>
 #include <graphics/vec4.h>
+#include <graphics/matrix4.h>
 #include <util/platform.h>
 #include <plugin-support.h>
 #include <curl/curl.h>
@@ -183,18 +184,11 @@ VertInOut VSTint(VertInOut vert_in)
 float4 PSTint(VertInOut vert_in) : TARGET
 {
 	float4 c = image.Sample(def_sampler, vert_in.uv);
-	// A pair of moving diagonal bands gives the foil a Minecraft-like shimmer.
-	// Keep the effect inside the source texture alpha so transparent pixels stay clear.
 	float2 g = vert_in.uv * 8.0;
-	float sweep = frac((g.x + g.y) * 0.42 - glint_time * 0.22);
-	float band = 1.0 - smoothstep(0.025, 0.12, abs(sweep - 0.5));
-	float cross = 0.5 + 0.5 * sin((g.x - g.y * 0.65) * 5.2 + glint_time * 1.7);
-	float shimmer = saturate(band * (0.55 + 0.45 * cross));
-	float3 base_rgb = c.rgb * tint.rgb;
-	float damage = saturate(flash.r);
-	float3 hurt_rgb = float3(max(base_rgb.r, 0.92), base_rgb.g * 0.12, base_rgb.b * 0.12);
-	float3 rgb = lerp(base_rgb, hurt_rgb, damage);
-	rgb += float3(0.58, 0.30, 1.0) * shimmer * glint_amount;
+	float b1 = 0.5 + 0.5 * sin((g.x + g.y * 0.5) * 6.2831853 + glint_time * 2.2);
+	float b2 = 0.5 + 0.5 * sin((g.y - g.x * 0.4) * 5.0 - glint_time * 1.5);
+	float k = smoothstep(0.35, 1.0, b1 * b2 + 0.1 * b1);
+	float3 rgb = c.rgb * tint.rgb + flash.rgb + float3(0.55, 0.28, 1.0) * k * glint_amount;
 	return float4(rgb, c.a * tint.a);
 }
 
@@ -1304,13 +1298,9 @@ float light_shade(const Avatar *a, const vec3 &n)
 	vec3_norm(&l0, &l0);
 	vec3_norm(&l1, &l1);
 	const float acc = std::max(0.f, vec3_dot(&n, &l0)) + std::max(0.f, vec3_dot(&n, &l1));
-	// Minecraft mode keeps a broad ambient fill; dramatic mode has deeper
-	// shadows and a stronger key/fill contrast. Strength blends either mode
-	// back toward the unlit texture without changing its alpha.
-	const float amb = a->light_mode == 2 ? 0.24f : 0.52f;
-	const float diffuse = std::min(1.f, acc * (a->light_mode == 2 ? 0.82f : 0.68f));
-	const float sh = std::clamp(amb + (1.f - amb) * diffuse, amb, 1.f);
-	return 1.f - std::clamp(a->light_strength, 0.f, 1.f) * (1.f - sh);
+	const float amb = a->light_mode == 2 ? 0.2f : 0.4f;
+	const float sh = amb + (1.f - amb) * std::min(1.f, acc);
+	return 1.f - a->light_strength * (1.f - sh);
 }
 
 void clear_held(Avatar *a, int slot)
@@ -2622,10 +2612,9 @@ void draw_scene(Avatar *a)
 		int n = 0;
 		auto rectz = [&](float c0, float r0, float c1, float r1, const vec4 &col, float z) {
 			vec4 cc = col;
-			const float face_hurt = std::clamp(hk, 0.f, 1.f);
-			cc.x = cc.x * fk1 + face_hurt * (1.f - cc.x * fk1);
-			cc.y = cc.y * fk1 * (1.f - face_hurt * 0.88f);
-			cc.z = cc.z * fk1 * (1.f - face_hurt * 0.88f);
+			cc.x = cc.x * fk1 + hk;
+			cc.y = cc.y * fk1;
+			cc.z = cc.z * fk1;
 			solid_rect(cp, cc, -4.f + c0, 8.f - r0, -4.f + c1, 8.f - r1, z + 0.002f * n++);
 		};
 		auto rect = [&](float c0, float r0, float c1, float r1, const vec4 &col) {
@@ -2956,9 +2945,6 @@ void draw_scene(Avatar *a)
 
 	if (a->show_outer_layer) {
 		bind(a->skin_texture, false);
-		// Keep the OBS depth state unchanged for this overlay pass.
-		// Transparent outer-layer texels are handled by the skin's alpha data
-		// and the existing texture/geometry rendering path.
 		while (gs_effect_loop(cur_eff, "Draw")) {
 			if (modern) {
 				parts(1);
