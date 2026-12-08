@@ -1556,21 +1556,23 @@ static void make_player_head_model(HeldItem &h)
 	h.elements.clear();
 	h.useAvatarSkin = true;
 	h.specialKind = "player_head";
-	h.textureVariables["skin"] = "#avatar_skin";
-	const float from[3] = {4.f, 0.f, 4.f};
-	const float to[3] = {12.f, 8.f, 12.f};
+	h.textureVariables.clear();
+	h.faceTextures.clear();
+
 	ModelElement e;
-	for (int i = 0; i < 3; ++i) { e.from[i] = from[i]; e.to[i] = to[i]; }
+	e.from[0] = 4.f;  e.from[1] = 0.f; e.from[2] = 4.f;
+	e.to[0]   = 12.f; e.to[1]   = 8.f; e.to[2]   = 12.f;
+
 	const char *sides[6] = {"north", "south", "east", "west", "up", "down"};
 	const float uv[6][4] = {
-		{8.f,8.f,16.f,16.f}, {24.f,8.f,32.f,16.f},
-		{0.f,8.f,8.f,16.f}, {16.f,8.f,24.f,16.f},
-		{8.f,0.f,16.f,8.f}, {16.f,0.f,24.f,8.f}
+		{ 8.f, 8.f, 16.f, 16.f}, {24.f, 8.f, 32.f, 16.f},
+		{ 0.f, 8.f,  8.f, 16.f}, {16.f, 8.f, 24.f, 16.f},
+		{ 8.f, 0.f, 16.f,  8.f}, {16.f, 0.f, 24.f,  8.f}
 	};
 	for (int i = 0; i < 6; ++i) {
 		ModelFace f;
-		f.texture = "#avatar_skin";
-		f.uvScale = 64.f;
+		f.texture    = "#avatar_skin";
+		f.uvScale    = 64.f;
 		f.explicitUV = true;
 		for (int j = 0; j < 4; ++j) f.uv[j] = uv[i][j];
 		e.faces[sides[i]] = f;
@@ -1775,7 +1777,7 @@ void load_held(Avatar *a, int slot)
 
 	static const std::map<std::string, std::string> models = {
 		{"trident", "item/trident_in_hand"}, {"spyglass", "item/spyglass_in_hand"},
-		{"crossbow", "item/crossbow"}, {"bow", "item/bow"},
+		{"crossbow", "item/crossbow_standby"}, {"bow", "item/bow"},
 		{"chest", "block/chest"}, {"trapped_chest", "block/trapped_chest"},
 		{"ender_chest", "block/ender_chest"}
 	};
@@ -1932,29 +1934,224 @@ void emit_item_cube(int which, bool vanilla)
 	}
 }
 
-static void emit_model_face(const ModelElement &el,const std::string &side,const ModelFace &mf)
+struct HeldTransform {
+	float displayScale[3] = {1.f, 1.f, 1.f};
+	float displayRot[3]   = {0.f, 0.f, 0.f};  // degrees, applied Z -> X -> Y
+	float displayTrans[3] = {0.f, 0.f, 0.f};
+	float extraRot[3]     = {0.f, 0.f, 0.f};  // degrees, applied Z -> Y -> X
+	float baseScale       = 1.f;
+	float handPos[3]      = {0.f, 0.f, 0.f};
+};
+
+static void emit_model_face(const ModelElement &el, const std::string &side, const ModelFace &mf,
+                            const HeldTransform *xform = nullptr)
 {
+	// 8 corners of the cuboid in model space (0..16 typically).
 	float c[8][3];
-	for(int x=0;x<2;x++)for(int y=0;y<2;y++)for(int z=0;z<2;z++){int i=x*4+y*2+z;c[i][0]=x?el.to[0]:el.from[0];c[i][1]=y?el.to[1]:el.from[1];c[i][2]=z?el.to[2]:el.from[2];}
-	if(el.hasRotation&&std::fabs(el.rotAngle)>0.0001f){float a=el.rotAngle*kPi/180.f,cs=std::cos(a),sn=std::sin(a);for(auto &v:c){float x=v[0]-el.rotOrigin[0],y=v[1]-el.rotOrigin[1],z=v[2]-el.rotOrigin[2],nx=x,ny=y,nz=z;if(el.rotAxis=='x'){ny=y*cs-z*sn;nz=y*sn+z*cs;}else if(el.rotAxis=='y'){nx=x*cs+z*sn;nz=-x*sn+z*cs;}else{nx=x*cs-y*sn;ny=x*sn+y*cs;}v[0]=nx+el.rotOrigin[0];v[1]=ny+el.rotOrigin[1];v[2]=nz+el.rotOrigin[2];}}
+	for (int x = 0; x < 2; x++)
+		for (int y = 0; y < 2; y++)
+			for (int z = 0; z < 2; z++) {
+				int i = x*4 + y*2 + z;
+				c[i][0] = x ? el.to[0] : el.from[0];
+				c[i][1] = y ? el.to[1] : el.from[1];
+				c[i][2] = z ? el.to[2] : el.from[2];
+			}
+
+	// Per-element rotation about rotOrigin (unchanged from before).
+	if (el.hasRotation && std::fabs(el.rotAngle) > 0.0001f) {
+		float a = el.rotAngle * kPi / 180.f;
+		float cs = std::cos(a), sn = std::sin(a);
+		for (auto &v : c) {
+			float x = v[0] - el.rotOrigin[0];
+			float y = v[1] - el.rotOrigin[1];
+			float z = v[2] - el.rotOrigin[2];
+			float nx = x, ny = y, nz = z;
+			if (el.rotAxis == 'x') { ny = y*cs - z*sn; nz = y*sn + z*cs; }
+			else if (el.rotAxis == 'y') { nx = x*cs + z*sn; nz = -x*sn + z*cs; }
+			else { nx = x*cs - y*sn; ny = x*sn + y*cs; }
+			v[0] = nx + el.rotOrigin[0];
+			v[1] = ny + el.rotOrigin[1];
+			v[2] = nz + el.rotOrigin[2];
+		}
+	}
+
+	// External transform (if provided). Pipeline matches Minecraft item rendering:
+	//   local -> displayScale -> displayRot (Z,X,Y) -> displayTrans
+	//         -> extraRot (Z,Y,X) -> baseScale -> handPos
+	// Each corner is centred (subtract 8) before the transform, then re-offset
+	// so the rest of the function (which subtracts 8 again) sees the final point.
+	if (xform) {
+		for (int i = 0; i < 8; ++i) {
+			float px = c[i][0] - 8.f;
+			float py = c[i][1] - 8.f;
+			float pz = c[i][2] - 8.f;
+
+			// 1. Display scale
+			px *= xform->displayScale[0];
+			py *= xform->displayScale[1];
+			pz *= xform->displayScale[2];
+
+			// 2. Display rotation: Z, then X, then Y
+			float a, ca, sa, t1, t2;
+			if (xform->displayRot[2] != 0.f) {
+				a = xform->displayRot[2] * kPi / 180.f; ca = std::cos(a); sa = std::sin(a);
+				t1 = px*ca - py*sa; t2 = px*sa + py*ca; px = t1; py = t2;
+			}
+			if (xform->displayRot[0] != 0.f) {
+				a = xform->displayRot[0] * kPi / 180.f; ca = std::cos(a); sa = std::sin(a);
+				t1 = py*ca - pz*sa; t2 = py*sa + pz*ca; py = t1; pz = t2;
+			}
+			if (xform->displayRot[1] != 0.f) {
+				a = xform->displayRot[1] * kPi / 180.f; ca = std::cos(a); sa = std::sin(a);
+				t1 = px*ca + pz*sa; t2 = -px*sa + pz*ca; px = t1; pz = t2;
+			}
+
+			// 3. Display translation
+			px += xform->displayTrans[0];
+			py += xform->displayTrans[1];
+			pz += xform->displayTrans[2];
+
+			// 4. Extra rotation (pose/arm): Z, Y, X
+			if (xform->extraRot[2] != 0.f) {
+				a = xform->extraRot[2] * kPi / 180.f; ca = std::cos(a); sa = std::sin(a);
+				t1 = px*ca - py*sa; t2 = px*sa + py*ca; px = t1; py = t2;
+			}
+			if (xform->extraRot[1] != 0.f) {
+				a = xform->extraRot[1] * kPi / 180.f; ca = std::cos(a); sa = std::sin(a);
+				t1 = px*ca + pz*sa; t2 = -px*sa + pz*ca; px = t1; pz = t2;
+			}
+			if (xform->extraRot[0] != 0.f) {
+				a = xform->extraRot[0] * kPi / 180.f; ca = std::cos(a); sa = std::sin(a);
+				t1 = py*ca - pz*sa; t2 = py*sa + pz*ca; py = t1; pz = t2;
+			}
+
+			// 5. Base scale
+			px *= xform->baseScale;
+			py *= xform->baseScale;
+			pz *= xform->baseScale;
+
+			// 6. Hand position
+			px += xform->handPos[0];
+			py += xform->handPos[1];
+			pz += xform->handPos[2];
+
+			c[i][0] = px + 8.f;
+			c[i][1] = py + 8.f;
+			c[i][2] = pz + 8.f;
+		}
+	}
+
+	// ---- unchanged from your existing function below this point ----
 	int ids[4];
-	if(side=="north"){int a[]={6,2,0,4};std::copy(a,a+4,ids);}else if(side=="south"){int a[]={3,7,5,1};std::copy(a,a+4,ids);}else if(side=="east"){int a[]={7,6,4,5};std::copy(a,a+4,ids);}else if(side=="west"){int a[]={2,3,1,0};std::copy(a,a+4,ids);}else if(side=="up"){int a[]={2,6,7,3};std::copy(a,a+4,ids);}else{int a[]={0,4,5,1};std::copy(a,a+4,ids);}
+	if (side == "north") { int a[] = {6,2,0,4}; std::copy(a, a+4, ids); }
+	else if (side == "south") { int a[] = {3,7,5,1}; std::copy(a, a+4, ids); }
+	else if (side == "east") { int a[] = {7,6,4,5}; std::copy(a, a+4, ids); }
+	else if (side == "west") { int a[] = {2,3,1,0}; std::copy(a, a+4, ids); }
+	else if (side == "up") { int a[] = {2,6,7,3}; std::copy(a, a+4, ids); }
+	else { int a[] = {0,4,5,1}; std::copy(a, a+4, ids); }
+
 	float uv[4];
-	if(mf.explicitUV){for(int i=0;i<4;i++)uv[i]=mf.uv[i];}
-	else if(side=="north"){uv[0]=16.f-el.to[0];uv[1]=16.f-el.to[1];uv[2]=16.f-el.from[0];uv[3]=16.f-el.from[1];}
-	else if(side=="south"){uv[0]=el.from[0];uv[1]=16.f-el.to[1];uv[2]=el.to[0];uv[3]=16.f-el.from[1];}
-	else if(side=="west"){uv[0]=el.from[2];uv[1]=16.f-el.to[1];uv[2]=el.to[2];uv[3]=16.f-el.from[1];}
-	else if(side=="east"){uv[0]=16.f-el.to[2];uv[1]=16.f-el.to[1];uv[2]=16.f-el.from[2];uv[3]=16.f-el.from[1];}
-	else if(side=="up"){uv[0]=el.from[0];uv[1]=el.from[2];uv[2]=el.to[0];uv[3]=el.to[2];}
-	else{uv[0]=el.from[0];uv[1]=16.f-el.to[2];uv[2]=el.to[0];uv[3]=16.f-el.from[2];}
-	V3 p[4];for(int i=0;i<4;i++)p[i]={c[ids[i]][0]-8.f,c[ids[i]][1]-8.f,c[ids[i]][2]-8.f};
+	if (mf.explicitUV) { for (int i = 0; i < 4; i++) uv[i] = mf.uv[i]; }
+	else if (side == "north") { uv[0]=16.f-el.to[0]; uv[1]=16.f-el.to[1]; uv[2]=16.f-el.from[0]; uv[3]=16.f-el.from[1]; }
+	else if (side == "south") { uv[0]=el.from[0]; uv[1]=16.f-el.to[1]; uv[2]=el.to[0]; uv[3]=16.f-el.from[1]; }
+	else if (side == "west") { uv[0]=el.from[2]; uv[1]=16.f-el.to[1]; uv[2]=el.to[2]; uv[3]=16.f-el.from[1]; }
+	else if (side == "east") { uv[0]=16.f-el.to[2]; uv[1]=16.f-el.to[1]; uv[2]=16.f-el.from[2]; uv[3]=16.f-el.from[1]; }
+	else if (side == "up") { uv[0]=el.from[0]; uv[1]=el.from[2]; uv[2]=el.to[0]; uv[3]=el.to[2]; }
+	else { uv[0]=el.from[0]; uv[1]=16.f-el.to[2]; uv[2]=el.to[0]; uv[3]=16.f-el.from[2]; }
+
+	V3 p[4];
+	for (int i = 0; i < 4; i++)
+		p[i] = { c[ids[i]][0] - 8.f, c[ids[i]][1] - 8.f, c[ids[i]][2] - 8.f };
+
 	const float uvScale = std::max(1.f, mf.uvScale);
-	float u[4]={uv[0]/uvScale,uv[2]/uvScale,uv[2]/uvScale,uv[0]/uvScale};
-	float v[4]={uv[1]/uvScale,uv[1]/uvScale,uv[3]/uvScale,uv[3]/uvScale};
-	int turns=((mf.rotation%360)+360)%360/90;
-	for(int r=0;r<turns;r++){float ou[4],ov[4];for(int i=0;i<4;i++){ou[i]=u[(i+3)%4];ov[i]=v[(i+3)%4];}std::copy(ou,ou+4,u);std::copy(ov,ov+4,v);}
-	tri_vert(p[0],u[0],v[0]);tri_vert(p[1],u[1],v[1]);tri_vert(p[2],u[2],v[2]);
-	tri_vert(p[0],u[0],v[0]);tri_vert(p[2],u[2],v[2]);tri_vert(p[3],u[3],v[3]);
+	float u[4] = {uv[0]/uvScale, uv[2]/uvScale, uv[2]/uvScale, uv[0]/uvScale};
+	float v[4] = {uv[1]/uvScale, uv[1]/uvScale, uv[3]/uvScale, uv[3]/uvScale};
+	int turns = ((mf.rotation % 360) + 360) % 360 / 90;
+	for (int r = 0; r < turns; r++) {
+		float ou[4], ov[4];
+		for (int i = 0; i < 4; i++) { ou[i] = u[(i+3)%4]; ov[i] = v[(i+3)%4]; }
+		std::copy(ou, ou+4, u);
+		std::copy(ov, ov+4, v);
+	}
+	tri_vert(p[0], u[0], v[0]);
+	tri_vert(p[1], u[1], v[1]);
+	tri_vert(p[2], u[2], v[2]);
+	tri_vert(p[0], u[0], v[0]);
+	tri_vert(p[2], u[2], v[2]);
+	tri_vert(p[3], u[3], v[3]);
+}
+
+static void draw_held_model(Avatar *a, HeldItem &h,
+                            float handX, float handY, float handZ,
+                            float extraRotX = 0.f, float extraRotY = 0.f, float extraRotZ = 0.f)
+{
+	if (!h.is3D || h.elements.empty()) return;
+
+	gs_effect_t *eff = a->fx_effect ? a->fx_effect : obs_get_base_effect(OBS_EFFECT_DEFAULT);
+	if (!eff) return;
+
+	// Pick which transform to use.
+	const DisplayTransform *dt = nullptr;
+	if (h.hasItemTransform) dt = &h.itemTransform;
+	else {
+		auto it = h.display.find("thirdperson_righthand");
+		if (it != h.display.end()) dt = &it->second;
+	}
+
+	HeldTransform xf;
+	xf.baseScale = 0.375f;
+	xf.handPos[0] = handX;
+	xf.handPos[1] = handY;
+	xf.handPos[2] = handZ;
+	xf.extraRot[0] = extraRotX;
+	xf.extraRot[1] = extraRotY;
+	xf.extraRot[2] = extraRotZ;
+	if (dt) {
+		xf.displayScale[0] = dt->scale[0];
+		xf.displayScale[1] = dt->scale[1];
+		xf.displayScale[2] = dt->scale[2];
+		xf.displayRot[0]   = dt->rotation[0];
+		xf.displayRot[1]   = dt->rotation[1];
+		xf.displayRot[2]   = dt->rotation[2];
+		xf.displayTrans[0] = dt->translation[0] / 16.f;
+		xf.displayTrans[1] = dt->translation[1] / 16.f;
+		xf.displayTrans[2] = dt->translation[2] / 16.f;
+	}
+
+	// Group faces by texture.
+	struct FaceRef { const ModelElement *el; std::string side; ModelFace face; };
+	std::map<gs_texture_t *, std::vector<FaceRef>> batches;
+	const std::string root = a->item_dir + "/textures";
+	for (const ModelElement &el : h.elements) {
+		for (const auto &fk : el.faces) {
+			gs_texture_t *tex = nullptr;
+			if (fk.second.texture == "#avatar_skin") tex = a->skin_texture;
+			else                                     tex = model_texture(h, fk.second.texture, root);
+			if (tex) batches[tex].push_back({&el, fk.first, fk.second});
+		}
+	}
+	if (batches.empty()) return;
+
+	gs_eparam_t *img   = gs_effect_get_param_by_name(eff, "image");
+	gs_eparam_t *tintp = gs_effect_get_param_by_name(eff, "tint");
+
+	while (gs_effect_loop(eff, "Draw")) {
+		for (auto &kv : batches) {
+			gs_effect_set_texture(img, kv.first);
+			if (tintp) { vec4 tc = {1.f, 1.f, 1.f, 1.f}; gs_effect_set_vec4(tintp, &tc); }
+			gs_effect_update_params(eff);
+
+			gs_render_start(true);
+			for (const FaceRef &fr : kv.second)
+				emit_model_face(*fr.el, fr.side, fr.face, &xf);
+			gs_vertbuffer_t *vb = gs_render_save();
+			if (vb) {
+				gs_load_vertexbuffer(vb);
+				gs_draw(GS_TRIS, 0, 0);
+				gs_vertexbuffer_destroy(vb);
+			}
+		}
+	}
 }
 
 Pose pose_target(int idx, float t)
