@@ -3244,7 +3244,7 @@ void draw_scene(Avatar *a)
 				}
 				if (hi.specialKind == "trident") {
 					rx = 0.f; ry = -90.f; rz = 190.f;
-					tx = 0.f; ty = -11.f; tz = 0.5f;
+					tx = 0.f; ty = 7.f; tz = 0.5f;
 					sx = sy = sz = 0.75f;
 					if (left) { ry = -ry; rz = -rz; tx = -tx; }
 				}
