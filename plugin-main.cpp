@@ -1484,7 +1484,7 @@ static gs_texture_t *model_texture(HeldItem &h,const std::string &ref,const std:
 	if(ref.empty()||depth>10)return nullptr;
 	if(ref[0]=='#'){const std::string key=ref.substr(1);auto c=h.faceTextures.find("var:"+key);if(c!=h.faceTextures.end())return c->second;auto i=h.textureVariables.find(key);if(i==h.textureVariables.end())return nullptr;gs_texture_t *t=model_texture(h,i->second,root,depth+1);h.faceTextures["var:"+key]=t;return t;}
 	const std::string base=mc_strip_namespace(ref);auto c=h.faceTextures.find("path:"+base);if(c!=h.faceTextures.end())return c->second;
-	const std::string paths[]={root+"/"+base+".png",root+"/item/"+base+".png",root+"/block/"+base+".png"};
+	const std::string paths[]={root+"/"+base+".png",root+"/item/"+base+".png",root+"/block/"+base+".png",root+"/textures/"+base+".png",root+"/"+base+"/"+base.substr(base.find_last_of('/')==std::string::npos?0:base.find_last_of('/')+1)+".png"};
 	for(const std::string &p:paths)if(QFile::exists(QString::fromUtf8(p.c_str()))){gs_texture_t *t=gs_texture_create_from_file(p.c_str());if(t){h.faceTextures["path:"+base]=t;return t;}}
 	return nullptr;
 }
@@ -1965,7 +1965,20 @@ void load_held(Avatar *a, int slot)
 	HeldItem &h = a->held[slot];
 	if (h.name.empty() || a->item_dir.empty()) return;
 
-	if (load_item_definition(h, a->item_dir)) return;
+	if (load_item_definition(h, a->item_dir)) {
+		int missing = 0, total = 0;
+		for (const ModelElement &el : h.elements)
+			for (const auto &fk : el.faces) {
+				if (h.useAvatarSkin || fk.second.texture == "#avatar_skin") continue;
+				++total;
+				if (!model_texture(h, fk.second.texture, a->item_dir)) ++missing;
+			}
+		obs_log(LOG_INFO, "[skin-avatar] held item '%s': %d element(s), special '%s', %d of %d face(s) missing a texture, display transform %s",
+			h.name.c_str(), (int)h.elements.size(), h.specialKind.c_str(), missing, total,
+			h.display.count("thirdperson_righthand") ? "found" : "none");
+		return;
+	}
+	obs_log(LOG_INFO, "[skin-avatar] held item '%s': no 3D model resolved from items/%s.json, falling back", h.name.c_str(), h.name.c_str());
 
 	static const std::map<std::string, std::string> models = {
 		{"trident", "item/trident_in_hand"}, {"spyglass", "item/spyglass_in_hand"},
