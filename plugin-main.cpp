@@ -125,6 +125,7 @@ struct ModelFace {
 	int rotation = 0;
 	bool explicitUV = false;
 	float uvScale = 16.f;
+	bool tinted = false;
 };
 struct ModelElement {
 	float from[3] = {0.f, 0.f, 0.f};
@@ -205,6 +206,8 @@ struct HeldItem {
 	std::map<std::string, DisplayTransform> display;
 	DisplayTransform itemTransform;
 	bool hasItemTransform = false;
+	std::string flatLayer;
+	bool handheld = false;
 };
 
 struct Particle {
@@ -1414,6 +1417,8 @@ void clear_held(Avatar *a, int slot)
 	h.is3D = false;
 	h.useAvatarSkin = false;
 	h.specialKind.clear();
+	h.flatLayer.clear();
+	h.handheld = false;
 }
 
 static bool ends_with(const std::string &s, const char *suf)
@@ -1473,43 +1478,7 @@ static std::string mc_strip_namespace(std::string s)
 	if (s.compare(0, 10, "minecraft:") == 0) s.erase(0, 10);
 	return s;
 }
-static bool parse_model_json(HeldItem &h, const std::string &path, const std::string &modelRoot, int depth=0)
-{
-	if(depth>12) return false;
-	std::ifstream f(path, std::ios::binary); if(!f) return false;
-	std::ostringstream ss; ss<<f.rdbuf(); const std::string data=ss.str(); if(data.empty()) return false;
-	JsonValue root; JsonParser parser(data); if(!parser.parse(root)||root.type!=JsonValue::OBJ) return false;
-	const JsonValue *parent=root.get("parent");
-	if(parent&&parent->type==JsonValue::STR&&!parent->str.empty()&&parent->str.rfind("builtin/",0)!=0){
-		const std::string pp=modelRoot+"/"+mc_strip_namespace(parent->str)+".json";
-		if(QFile::exists(QString::fromUtf8(pp.c_str()))) parse_model_json(h,pp,modelRoot,depth+1);
-	}
-	if(const JsonValue *tx=root.get("textures")) if(tx->type==JsonValue::OBJ){
-		for(const auto &kv:tx->obj) {
-			if(kv.second.type==JsonValue::STR) h.textureVariables[kv.first]=kv.second.str;
-			else if(kv.second.type==JsonValue::OBJ) {
-				const JsonValue *sprite=kv.second.get("sprite");
-				if(sprite && sprite->type==JsonValue::STR) h.textureVariables[kv.first]=sprite->str;
-			}
-		}
-	}
-	if(const JsonValue *dp=root.get("display")) if(dp->type==JsonValue::OBJ){
-		for(const auto &kv:dp->obj){if(kv.second.type!=JsonValue::OBJ)continue;DisplayTransform d;
-			auto read3=[&](const char *key,float *dst){const JsonValue *v=kv.second.get(key);if(v&&v->type==JsonValue::ARR&&v->arr.size()==3)for(int i=0;i<3;i++)if(v->arr[i].type==JsonValue::NUM)dst[i]=(float)v->arr[i].n;};
-			read3("rotation",d.rotation);read3("translation",d.translation);read3("scale",d.scale);h.display[kv.first]=d;}
-	}
-	if(const JsonValue *els=root.get("elements")) if(els->type==JsonValue::ARR){
-		h.elements.clear();
-		for(const JsonValue &v:els->arr){if(v.type!=JsonValue::OBJ)continue;ModelElement e;
-			auto read3=[&](const char *key,float *dst){const JsonValue *a=v.get(key);if(a&&a->type==JsonValue::ARR&&a->arr.size()==3)for(int i=0;i<3;i++)if(a->arr[i].type==JsonValue::NUM)dst[i]=(float)a->arr[i].n;};
-			read3("from",e.from);read3("to",e.to);
-			if(const JsonValue *r=v.get("rotation")){e.hasRotation=true;const JsonValue *o=r->get("origin");if(o&&o->type==JsonValue::ARR&&o->arr.size()==3)for(int i=0;i<3;i++)if(o->arr[i].type==JsonValue::NUM)e.rotOrigin[i]=(float)o->arr[i].n;
-				std::string axis=r->string("axis","y");if(!axis.empty())e.rotAxis=axis[0];e.rotAngle=(float)r->number("angle",0);}
-			const JsonValue *faces=v.get("faces");if(faces&&faces->type==JsonValue::OBJ)for(const auto &fk:faces->obj){if(fk.second.type!=JsonValue::OBJ)continue;ModelFace face;face.texture=fk.second.string("texture","");face.rotation=(int)fk.second.number("rotation",0);const JsonValue *uv=fk.second.get("uv");if(uv&&uv->type==JsonValue::ARR&&uv->arr.size()==4){face.explicitUV=true;for(int i=0;i<4;i++)if(uv->arr[i].type==JsonValue::NUM)face.uv[i]=(float)uv->arr[i].n;}e.faces[fk.first]=face;}
-			h.elements.push_back(std::move(e));}
-	}
-	h.is3D=!h.elements.empty();return h.is3D;
-}
+
 static gs_texture_t *model_texture(HeldItem &h,const std::string &ref,const std::string &root,int depth=0)
 {
 	if(ref.empty()||depth>10)return nullptr;
@@ -1520,7 +1489,6 @@ static gs_texture_t *model_texture(HeldItem &h,const std::string &ref,const std:
 	return nullptr;
 }
 
-
 static std::string model_id_path(std::string id)
 {
 	id = mc_strip_namespace(id);
@@ -1528,24 +1496,151 @@ static std::string model_id_path(std::string id)
 	return id;
 }
 
-static void add_model_box(HeldItem &h, const float from[3], const float to[3],
-                          const std::string &texture, float uvScale,
-                          const float uvRects[6][4] = nullptr)
+static bool parse_model_json(HeldItem &h, const std::string &path, const std::string &modelRoot, int depth = 0)
+{
+	if (depth > 12) return false;
+	std::ifstream f(path, std::ios::binary);
+	if (!f) return false;
+	std::ostringstream ss;
+	ss << f.rdbuf();
+	const std::string data = ss.str();
+	if (data.empty()) return false;
+	JsonValue root;
+	JsonParser parser(data);
+	if (!parser.parse(root) || root.type != JsonValue::OBJ) return false;
+
+	const JsonValue *parent = root.get("parent");
+	if (parent && parent->type == JsonValue::STR && !parent->str.empty()) {
+		const std::string ps = mc_strip_namespace(parent->str);
+		if (ps.rfind("item/handheld", 0) == 0) h.handheld = true;
+		if (ps.rfind("builtin/", 0) != 0) {
+			const std::string pp = modelRoot + "/" + ps + ".json";
+			if (QFile::exists(QString::fromUtf8(pp.c_str()))) parse_model_json(h, pp, modelRoot, depth + 1);
+		}
+	}
+
+	if (const JsonValue *tx = root.get("textures")) {
+		if (tx->type == JsonValue::OBJ) {
+			for (const auto &kv : tx->obj) {
+				if (kv.second.type == JsonValue::STR) {
+					h.textureVariables[kv.first] = kv.second.str;
+				} else if (kv.second.type == JsonValue::OBJ) {
+					const JsonValue *sprite = kv.second.get("sprite");
+					if (sprite && sprite->type == JsonValue::STR) h.textureVariables[kv.first] = sprite->str;
+				}
+			}
+		}
+	}
+
+	if (const JsonValue *dp = root.get("display")) {
+		if (dp->type == JsonValue::OBJ) {
+			for (const auto &kv : dp->obj) {
+				if (kv.second.type != JsonValue::OBJ) continue;
+				DisplayTransform d;
+				auto read3 = [&](const char *key, float *dst) {
+					const JsonValue *v = kv.second.get(key);
+					if (v && v->type == JsonValue::ARR && v->arr.size() == 3)
+						for (int i = 0; i < 3; i++)
+							if (v->arr[i].type == JsonValue::NUM) dst[i] = (float)v->arr[i].n;
+				};
+				read3("rotation", d.rotation);
+				read3("translation", d.translation);
+				read3("scale", d.scale);
+				h.display[kv.first] = d;
+			}
+		}
+	}
+
+	if (const JsonValue *els = root.get("elements")) {
+		if (els->type == JsonValue::ARR) {
+			h.elements.clear();
+			for (const JsonValue &v : els->arr) {
+				if (v.type != JsonValue::OBJ) continue;
+				ModelElement e;
+				auto read3 = [&](const char *key, float *dst) {
+					const JsonValue *arr = v.get(key);
+					if (arr && arr->type == JsonValue::ARR && arr->arr.size() == 3)
+						for (int i = 0; i < 3; i++)
+							if (arr->arr[i].type == JsonValue::NUM) dst[i] = (float)arr->arr[i].n;
+				};
+				read3("from", e.from);
+				read3("to", e.to);
+				if (const JsonValue *r = v.get("rotation")) {
+					e.hasRotation = true;
+					const JsonValue *o = r->get("origin");
+					if (o && o->type == JsonValue::ARR && o->arr.size() == 3)
+						for (int i = 0; i < 3; i++)
+							if (o->arr[i].type == JsonValue::NUM) e.rotOrigin[i] = (float)o->arr[i].n;
+					std::string axis = r->string("axis", "y");
+					if (!axis.empty()) e.rotAxis = axis[0];
+					e.rotAngle = (float)r->number("angle", 0);
+				}
+				const JsonValue *faces = v.get("faces");
+				if (faces && faces->type == JsonValue::OBJ) {
+					for (const auto &fk : faces->obj) {
+						if (fk.second.type != JsonValue::OBJ) continue;
+						ModelFace face;
+						face.texture = fk.second.string("texture", "");
+						face.rotation = (int)fk.second.number("rotation", 0);
+						face.tinted = fk.second.number("tintindex", -1.0) >= 0.0;
+						const JsonValue *uv = fk.second.get("uv");
+						if (uv && uv->type == JsonValue::ARR && uv->arr.size() == 4) {
+							face.explicitUV = true;
+							for (int i = 0; i < 4; i++)
+								if (uv->arr[i].type == JsonValue::NUM) face.uv[i] = (float)uv->arr[i].n;
+						}
+						e.faces[fk.first] = face;
+					}
+				}
+				h.elements.push_back(std::move(e));
+			}
+		}
+	}
+	h.is3D = !h.elements.empty();
+	return h.is3D;
+}
+
+static void add_box_elem(HeldItem &h, const char *tex, float u, float v, float w, float hh, float d,
+			 float x0, float y0, float z0, float grow, bool frontNorth, float ref = 64.f)
 {
 	ModelElement e;
-	for (int i = 0; i < 3; ++i) { e.from[i] = from[i]; e.to[i] = to[i]; }
-	static const char *sides[6] = {"north", "south", "east", "west", "up", "down"};
-	for (int i = 0; i < 6; ++i) {
+	e.from[0] = x0 - grow;
+	e.from[1] = y0 - grow;
+	e.from[2] = z0 - grow;
+	e.to[0] = x0 + w + grow;
+	e.to[1] = y0 + hh + grow;
+	e.to[2] = z0 + d + grow;
+
+	const float fr[4] = {u + d, v + d, u + d + w, v + d + hh};
+	const float bk[4] = {u + 2.f * d + w, v + d, u + 2.f * d + 2.f * w, v + d + hh};
+	const float sl[4] = {u, v + d, u + d, v + d + hh};
+	const float sr[4] = {u + d + w, v + d, u + 2.f * d + w, v + d + hh};
+	const float tp[4] = {u + d, v, u + d + w, v + d};
+	const float bt[4] = {u + d + w, v, u + d + 2.f * w, v + d};
+
+	auto set = [&](const char *side, const float *r, int rot) {
 		ModelFace f;
-		f.texture = texture;
-		f.uvScale = uvScale;
+		f.texture = tex;
+		f.uvScale = ref;
 		f.explicitUV = true;
-		if (uvRects) {
-			for (int j = 0; j < 4; ++j) f.uv[j] = uvRects[i][j];
-		} else {
-			f.uv[0] = 0.f; f.uv[1] = 0.f; f.uv[2] = uvScale; f.uv[3] = uvScale;
-		}
-		e.faces[sides[i]] = f;
+		f.rotation = rot;
+		for (int i = 0; i < 4; ++i) f.uv[i] = r[i];
+		e.faces[side] = f;
+	};
+	if (frontNorth) {
+		set("north", fr, 0);
+		set("south", bk, 0);
+		set("east", sl, 0);
+		set("west", sr, 0);
+		set("up", tp, 180);
+		set("down", bt, 180);
+	} else {
+		set("south", fr, 0);
+		set("north", bk, 0);
+		set("west", sl, 0);
+		set("east", sr, 0);
+		set("up", tp, 0);
+		set("down", bt, 0);
 	}
 	h.elements.push_back(std::move(e));
 	h.is3D = true;
@@ -1554,30 +1649,12 @@ static void add_model_box(HeldItem &h, const float from[3], const float to[3],
 static void make_player_head_model(HeldItem &h)
 {
 	h.elements.clear();
-	h.useAvatarSkin = true;
-	h.specialKind = "player_head";
 	h.textureVariables.clear();
 	h.faceTextures.clear();
-
-	ModelElement e;
-	e.from[0] = 4.f;  e.from[1] = 0.f; e.from[2] = 4.f;
-	e.to[0]   = 12.f; e.to[1]   = 8.f; e.to[2]   = 12.f;
-
-	const char *sides[6] = {"north", "south", "east", "west", "up", "down"};
-	const float uv[6][4] = {
-		{ 8.f, 8.f, 16.f, 16.f}, {24.f, 8.f, 32.f, 16.f},
-		{ 0.f, 8.f,  8.f, 16.f}, {16.f, 8.f, 24.f, 16.f},
-		{ 8.f, 0.f, 16.f,  8.f}, {16.f, 0.f, 24.f,  8.f}
-	};
-	for (int i = 0; i < 6; ++i) {
-		ModelFace f;
-		f.texture    = "#avatar_skin";
-		f.uvScale    = 64.f;
-		f.explicitUV = true;
-		for (int j = 0; j < 4; ++j) f.uv[j] = uv[i][j];
-		e.faces[sides[i]] = f;
-	}
-	h.elements.push_back(std::move(e));
+	h.useAvatarSkin = true;
+	h.specialKind = "player_head";
+	add_box_elem(h, "#avatar_skin", 0.f, 0.f, 8.f, 8.f, 8.f, 4.f, 0.f, 4.f, 0.f, true);
+	add_box_elem(h, "#avatar_skin", 32.f, 0.f, 8.f, 8.f, 8.f, 4.f, 0.f, 4.f, 0.5f, true);
 	h.mode = 5;
 	h.is3D = true;
 }
@@ -1587,18 +1664,9 @@ static void make_chest_model(HeldItem &h, const std::string &texture)
 	h.elements.clear();
 	h.specialKind = "chest";
 	h.textureVariables["chest"] = texture;
-	const float bodyFrom[3] = {1.f, 0.f, 1.f}, bodyTo[3] = {15.f, 10.f, 15.f};
-	const float bodyUV[6][4] = {
-		{14,19,28,29}, {28,19,42,29}, {0,19,14,29},
-		{42,19,56,29}, {14,29,28,43}, {28,29,42,43}
-	};
-	add_model_box(h, bodyFrom, bodyTo, "#chest", 64.f, bodyUV);
-	const float lidFrom[3] = {1.f, 10.f, 1.f}, lidTo[3] = {15.f, 14.f, 15.f};
-	const float lidUV[6][4] = {
-		{14,14,28,19}, {28,14,42,19}, {0,14,14,19},
-		{42,14,56,19}, {14,0,28,14}, {28,0,42,14}
-	};
-	add_model_box(h, lidFrom, lidTo, "#chest", 64.f, lidUV);
+	add_box_elem(h, "#chest", 0.f, 19.f, 14.f, 10.f, 14.f, 1.f, 0.f, 1.f, 0.f, false);
+	add_box_elem(h, "#chest", 0.f, 0.f, 14.f, 5.f, 14.f, 1.f, 9.f, 1.f, 0.01f, false);
+	add_box_elem(h, "#chest", 0.f, 0.f, 2.f, 4.f, 1.f, 7.f, 7.f, 15.f, 0.f, false);
 	h.mode = 5;
 }
 
@@ -1607,19 +1675,59 @@ static void make_trident_model(HeldItem &h)
 	h.elements.clear();
 	h.specialKind = "trident";
 	h.textureVariables["trident"] = "minecraft:entity/trident";
-	const float shaftFrom[3] = {7.5f, 0.f, 7.5f}, shaftTo[3] = {8.5f, 15.f, 8.5f};
-	add_model_box(h, shaftFrom, shaftTo, "#trident", 32.f);
-	const float guardFrom[3] = {3.f, 13.f, 7.f}, guardTo[3] = {13.f, 14.f, 9.f};
-	add_model_box(h, guardFrom, guardTo, "#trident", 32.f);
-	const float leftFrom[3] = {3.f, 12.f, 7.f}, leftTo[3] = {4.f, 16.f, 9.f};
-	add_model_box(h, leftFrom, leftTo, "#trident", 32.f);
-	const float rightFrom[3] = {12.f, 12.f, 7.f}, rightTo[3] = {13.f, 16.f, 9.f};
-	add_model_box(h, rightFrom, rightTo, "#trident", 32.f);
+	add_box_elem(h, "#trident", 0.f, 6.f, 1.f, 25.f, 1.f, 7.5f, -19.f, 7.5f, 0.f, false, 32.f);
+	add_box_elem(h, "#trident", 4.f, 0.f, 3.f, 2.f, 1.f, 6.5f, 6.f, 7.5f, 0.f, false, 32.f);
+	add_box_elem(h, "#trident", 4.f, 3.f, 1.f, 4.f, 1.f, 5.5f, 7.f, 7.5f, 0.f, false, 32.f);
+	add_box_elem(h, "#trident", 0.f, 0.f, 1.f, 4.f, 1.f, 7.5f, 8.f, 7.5f, 0.f, false, 32.f);
+	add_box_elem(h, "#trident", 4.f, 3.f, 1.f, 4.f, 1.f, 9.5f, 7.f, 7.5f, 0.f, false, 32.f);
 	h.mode = 5;
 }
 
-static bool resolve_item_model_node(HeldItem &h, const JsonValue &node,
-                                    const std::string &root, int depth = 0)
+static void make_bed_model(HeldItem &h, const std::string &texture)
+{
+	h.elements.clear();
+	h.specialKind = "bed";
+	h.textureVariables["bed"] = texture;
+	auto face = [](ModelElement &e, const char *side, float a, float b, float c, float d, int rot) {
+		ModelFace f;
+		f.texture = "#bed";
+		f.uvScale = 64.f;
+		f.explicitUV = true;
+		f.rotation = rot;
+		f.uv[0] = a;
+		f.uv[1] = b;
+		f.uv[2] = c;
+		f.uv[3] = d;
+		e.faces[side] = f;
+	};
+	auto piece = [&](float u, float v, float z0) {
+		ModelElement e;
+		e.from[0] = 0.f;
+		e.from[1] = 3.f;
+		e.from[2] = z0;
+		e.to[0] = 16.f;
+		e.to[1] = 9.f;
+		e.to[2] = z0 + 16.f;
+		face(e, "up", u + 6.f, v + 6.f, u + 22.f, v + 22.f, 0);
+		face(e, "down", u + 28.f, v + 6.f, u + 44.f, v + 22.f, 0);
+		face(e, "north", u + 6.f, v, u + 22.f, v + 6.f, 180);
+		face(e, "south", u + 22.f, v, u + 38.f, v + 6.f, 180);
+		face(e, "west", u, v + 6.f, u + 6.f, v + 22.f, 270);
+		face(e, "east", u + 22.f, v + 6.f, u + 28.f, v + 22.f, 90);
+		h.elements.push_back(std::move(e));
+	};
+	piece(0.f, 0.f, 0.f);
+	piece(0.f, 22.f, 16.f);
+	const float lx[2] = {0.f, 13.f};
+	const float lz[2] = {0.f, 29.f};
+	for (int i = 0; i < 2; ++i)
+		for (int j = 0; j < 2; ++j)
+			add_box_elem(h, "#bed", 50.f, 6.f, 3.f, 3.f, 3.f, lx[i], 0.f, lz[j], 0.f, false);
+	h.mode = 5;
+	h.is3D = true;
+}
+
+static bool resolve_item_model_node(HeldItem &h, const JsonValue &node, const std::string &root, int depth = 0)
 {
 	if (depth > 16 || node.type != JsonValue::OBJ) return false;
 	if (const JsonValue *tr = node.get("transformation")) {
@@ -1641,8 +1749,14 @@ static bool resolve_item_model_node(HeldItem &h, const JsonValue &node,
 		const std::string model = node.string("model");
 		if (model.empty()) return false;
 		const std::string path = root + "/models/" + model_id_path(model) + ".json";
-		return QFile::exists(QString::fromUtf8(path.c_str())) &&
-		       parse_model_json(h, path, root + "/models");
+		if (!QFile::exists(QString::fromUtf8(path.c_str()))) return false;
+		if (parse_model_json(h, path, root + "/models")) return true;
+		auto it = h.textureVariables.find("layer0");
+		if (it != h.textureVariables.end()) {
+			h.flatLayer = mc_strip_namespace(it->second);
+			return true;
+		}
+		return false;
 	}
 	if (type == "composite") {
 		const JsonValue *models = node.get("models");
@@ -1650,7 +1764,7 @@ static bool resolve_item_model_node(HeldItem &h, const JsonValue &node,
 		bool any = false;
 		for (const JsonValue &child : models->arr) {
 			HeldItem part;
-			if (!resolve_item_model_node(part, child, root, depth + 1)) continue;
+			if (!resolve_item_model_node(part, child, root, depth + 1) || !part.is3D) continue;
 			h.elements.insert(h.elements.end(), part.elements.begin(), part.elements.end());
 			h.textureVariables.insert(part.textureVariables.begin(), part.textureVariables.end());
 			h.display.insert(part.display.begin(), part.display.end());
@@ -1704,25 +1818,22 @@ static bool resolve_item_model_node(HeldItem &h, const JsonValue &node,
 		}
 		if (specialType == "head") {
 			const std::string kind = special->string("kind", "skeleton");
+			if (kind == "dragon") return !h.elements.empty();
 			std::string tex = special->string("texture");
 			if (tex.empty()) {
 				if (kind == "wither_skeleton") tex = "entity/wither_skeleton/wither_skeleton";
 				else if (kind == "zombie") tex = "entity/zombie/zombie";
 				else if (kind == "creeper") tex = "entity/creeper/creeper";
 				else if (kind == "piglin") tex = "entity/piglin/piglin";
-				else if (kind == "dragon") tex = "entity/enderdragon/dragon";
 				else tex = "entity/skeleton/skeleton";
 			} else {
 				tex = mc_strip_namespace(tex);
 				if (tex.rfind("entity/", 0) != 0) tex = "entity/" + tex;
 			}
+			h.elements.clear();
 			h.textureVariables["head"] = "minecraft:" + tex;
-			const float from[3] = {4.f, 0.f, 4.f}, to[3] = {12.f, 8.f, 12.f};
-			const float uv[6][4] = {
-				{8,8,16,16}, {24,8,32,16}, {0,8,8,16},
-				{16,8,24,16}, {8,0,16,8}, {16,0,24,8}
-			};
-			add_model_box(h, from, to, "#head", 64.f, uv);
+			if (kind == "piglin") add_box_elem(h, "#head", 0.f, 0.f, 10.f, 8.f, 8.f, 3.f, 0.f, 4.f, 0.f, true);
+			else add_box_elem(h, "#head", 0.f, 0.f, 8.f, 8.f, 8.f, 4.f, 0.f, 4.f, 0.f, true);
 			h.mode = 5;
 			return true;
 		}
@@ -1732,8 +1843,13 @@ static bool resolve_item_model_node(HeldItem &h, const JsonValue &node,
 				if (tex.rfind("chest/", 0) == 0) tex = "entity/" + tex;
 				else tex = "entity/chest/" + tex;
 			}
-			tex = "minecraft:" + tex;
-			make_chest_model(h, tex);
+			make_chest_model(h, "minecraft:" + tex);
+			return true;
+		}
+		if (specialType == "bed") {
+			std::string tex = mc_strip_namespace(special->string("texture", "white"));
+			if (tex.rfind("entity/", 0) != 0) tex = "entity/bed/" + tex;
+			make_bed_model(h, "minecraft:" + tex);
 			return true;
 		}
 		if (specialType == "trident") {
@@ -1761,10 +1877,86 @@ static bool load_item_definition(HeldItem &h, const std::string &root)
 	h.elements.clear();
 	h.textureVariables.clear();
 	h.display.clear();
+	h.flatLayer.clear();
+	h.handheld = false;
 	h.is3D = false;
 	if (!resolve_item_model_node(h, *model, root)) return false;
-	if (h.is3D) h.mode = 5;
-	return h.is3D;
+	if (h.is3D) {
+		h.mode = 5;
+		return true;
+	}
+	return false;
+}
+
+static void emit_model_face(const ModelElement &el, const std::string &side, const ModelFace &mf,
+			    float texW = 0.f, float texH = 0.f)
+{
+	float c[8][3];
+	for (int x = 0; x < 2; x++)
+		for (int y = 0; y < 2; y++)
+			for (int z = 0; z < 2; z++) {
+				int i = x * 4 + y * 2 + z;
+				c[i][0] = x ? el.to[0] : el.from[0];
+				c[i][1] = y ? el.to[1] : el.from[1];
+				c[i][2] = z ? el.to[2] : el.from[2];
+			}
+
+	if (el.hasRotation && std::fabs(el.rotAngle) > 0.0001f) {
+		float ang = el.rotAngle * kPi / 180.f;
+		float cs = std::cos(ang), sn = std::sin(ang);
+		for (auto &v : c) {
+			float x = v[0] - el.rotOrigin[0];
+			float y = v[1] - el.rotOrigin[1];
+			float z = v[2] - el.rotOrigin[2];
+			float nx = x, ny = y, nzv = z;
+			if (el.rotAxis == 'x') { ny = y * cs - z * sn; nzv = y * sn + z * cs; }
+			else if (el.rotAxis == 'y') { nx = x * cs + z * sn; nzv = -x * sn + z * cs; }
+			else { nx = x * cs - y * sn; ny = x * sn + y * cs; }
+			v[0] = nx + el.rotOrigin[0];
+			v[1] = ny + el.rotOrigin[1];
+			v[2] = nzv + el.rotOrigin[2];
+		}
+	}
+
+	int ids[4];
+	if (side == "north") { int a[] = {6, 2, 0, 4}; std::copy(a, a + 4, ids); }
+	else if (side == "south") { int a[] = {3, 7, 5, 1}; std::copy(a, a + 4, ids); }
+	else if (side == "east") { int a[] = {7, 6, 4, 5}; std::copy(a, a + 4, ids); }
+	else if (side == "west") { int a[] = {2, 3, 1, 0}; std::copy(a, a + 4, ids); }
+	else if (side == "up") { int a[] = {2, 6, 7, 3}; std::copy(a, a + 4, ids); }
+	else { int a[] = {0, 4, 5, 1}; std::copy(a, a + 4, ids); }
+
+	float uv[4];
+	if (mf.explicitUV) { for (int i = 0; i < 4; i++) uv[i] = mf.uv[i]; }
+	else if (side == "north") { uv[0] = 16.f - el.to[0]; uv[1] = 16.f - el.to[1]; uv[2] = 16.f - el.from[0]; uv[3] = 16.f - el.from[1]; }
+	else if (side == "south") { uv[0] = el.from[0]; uv[1] = 16.f - el.to[1]; uv[2] = el.to[0]; uv[3] = 16.f - el.from[1]; }
+	else if (side == "west") { uv[0] = el.from[2]; uv[1] = 16.f - el.to[1]; uv[2] = el.to[2]; uv[3] = 16.f - el.from[1]; }
+	else if (side == "east") { uv[0] = 16.f - el.to[2]; uv[1] = 16.f - el.to[1]; uv[2] = 16.f - el.from[2]; uv[3] = 16.f - el.from[1]; }
+	else if (side == "up") { uv[0] = el.from[0]; uv[1] = el.from[2]; uv[2] = el.to[0]; uv[3] = el.to[2]; }
+	else { uv[0] = el.from[0]; uv[1] = 16.f - el.to[2]; uv[2] = el.to[0]; uv[3] = 16.f - el.from[2]; }
+
+	V3 p[4];
+	for (int i = 0; i < 4; i++)
+		p[i] = {c[ids[i]][0] - 8.f, c[ids[i]][1] - 8.f, c[ids[i]][2] - 8.f};
+
+	const float su = std::max(1.f, mf.uvScale);
+	float sv = su;
+	if (texW > 0.f && texH > 0.f) sv = su * texH / texW;
+	float u[4] = {uv[0] / su, uv[2] / su, uv[2] / su, uv[0] / su};
+	float v[4] = {uv[1] / sv, uv[1] / sv, uv[3] / sv, uv[3] / sv};
+	int turns = ((mf.rotation % 360) + 360) % 360 / 90;
+	for (int r = 0; r < turns; r++) {
+		float ou[4], ov[4];
+		for (int i = 0; i < 4; i++) { ou[i] = u[(i + 3) % 4]; ov[i] = v[(i + 3) % 4]; }
+		std::copy(ou, ou + 4, u);
+		std::copy(ov, ov + 4, v);
+	}
+	tri_vert(p[0], u[0], v[0]);
+	tri_vert(p[1], u[1], v[1]);
+	tri_vert(p[2], u[2], v[2]);
+	tri_vert(p[0], u[0], v[0]);
+	tri_vert(p[2], u[2], v[2]);
+	tri_vert(p[3], u[3], v[3]);
 }
 
 void load_held(Avatar *a, int slot)
@@ -1781,10 +1973,14 @@ void load_held(Avatar *a, int slot)
 		{"chest", "block/chest"}, {"trapped_chest", "block/trapped_chest"},
 		{"ender_chest", "block/ender_chest"}
 	};
-	auto modelIt=models.find(h.name);
-	if(modelIt!=models.end()){
-		const std::string modelPath=a->item_dir+"/models/"+modelIt->second+".json";
-		if(QFile::exists(QString::fromUtf8(modelPath.c_str())) && parse_model_json(h,modelPath,a->item_dir+"/models")) {h.mode=5;return;}
+	auto modelIt = models.find(h.name);
+	if (modelIt != models.end()) {
+		const std::string modelPath = a->item_dir + "/models/" + modelIt->second + ".json";
+		if (QFile::exists(QString::fromUtf8(modelPath.c_str())) &&
+		    parse_model_json(h, modelPath, a->item_dir + "/models")) {
+			h.mode = 5;
+			return;
+		}
 	}
 	if (h.name == "player_head") {
 		make_player_head_model(h);
@@ -1797,8 +1993,8 @@ void load_held(Avatar *a, int slot)
 
 	if (n == "shield") {
 		const std::string shield_paths[] = {base + "entity/shield_base_nopattern.png", base + "entity/shield/shield_base_nopattern.png",
-											base + "textures/entity/shield_base_nopattern.png",
-											base + "textures/entity/shield/shield_base_nopattern.png"};
+						    base + "textures/entity/shield_base_nopattern.png",
+						    base + "textures/entity/shield/shield_base_nopattern.png"};
 		for (const std::string &sp : shield_paths) {
 			gs_texture_t *st = gs_texture_create_from_file(sp.c_str());
 			if (!st) continue;
@@ -1820,13 +2016,21 @@ void load_held(Avatar *a, int slot)
 	};
 
 	QImage img;
-	std::string path = first_existing({base + "item/" + n + ".png", base + "textures/item/" + n + ".png",
-									   base + "item/" + n + "_00.png", base + n + ".png"}, img);
+	std::vector<std::string> item_paths;
+	if (!h.flatLayer.empty()) {
+		item_paths.push_back(base + h.flatLayer + ".png");
+		item_paths.push_back(base + "textures/" + h.flatLayer + ".png");
+	}
+	item_paths.push_back(base + "item/" + n + ".png");
+	item_paths.push_back(base + "textures/item/" + n + ".png");
+	item_paths.push_back(base + "item/" + n + "_00.png");
+	item_paths.push_back(base + n + ".png");
+	std::string path = first_existing(item_paths, img);
 	bool from_block = false;
 	if (path.empty()) {
 		path = first_existing({base + "block/" + n + ".png", base + "textures/block/" + n + ".png",
-							   base + "block/" + n + "_side.png", base + "block/" + n + "_front.png",
-							   base + "block/" + n + "_top.png"}, img);
+				       base + "block/" + n + "_side.png", base + "block/" + n + "_front.png",
+				       base + "block/" + n + "_top.png"}, img);
 		from_block = !path.empty();
 	}
 	if (path.empty()) {
@@ -1881,7 +2085,7 @@ void load_held(Avatar *a, int slot)
 	for (int y = 0; y < h.h; ++y)
 		for (int x = 0; x < h.w; ++x)
 			h.alpha[(size_t)y * h.w + x] = img.constScanLine(y)[(size_t)x * 4 + 3];
-	h.mode = (!from_block && is_handheld_item(n)) ? 1 : 2;
+	h.mode = (!from_block && (h.handheld || is_handheld_item(n))) ? 1 : 2;
 }
 
 void emit_item_voxels(const HeldItem &h, float length, float gxf, float gyf, bool vanilla)
@@ -1931,226 +2135,6 @@ void emit_item_cube(int which, bool vanilla)
 		emit_quad({x0, y1, z0}, {x1, y1, z0}, {x1, y1, z1}, {x0, y1, z1}, 0.f, 0.f, 1.f, 1.f);
 	} else {
 		emit_quad({x0, y0, z0}, {x1, y0, z0}, {x1, y0, z1}, {x0, y0, z1}, 0.f, 0.f, 1.f, 1.f);
-	}
-}
-
-struct HeldTransform {
-	float displayScale[3] = {1.f, 1.f, 1.f};
-	float displayRot[3]   = {0.f, 0.f, 0.f};  // degrees, applied Z -> X -> Y
-	float displayTrans[3] = {0.f, 0.f, 0.f};
-	float extraRot[3]     = {0.f, 0.f, 0.f};  // degrees, applied Z -> Y -> X
-	float baseScale       = 1.f;
-	float handPos[3]      = {0.f, 0.f, 0.f};
-};
-
-static void emit_model_face(const ModelElement &el, const std::string &side, const ModelFace &mf,
-                            const HeldTransform *xform = nullptr)
-{
-	// 8 corners of the cuboid in model space (0..16 typically).
-	float c[8][3];
-	for (int x = 0; x < 2; x++)
-		for (int y = 0; y < 2; y++)
-			for (int z = 0; z < 2; z++) {
-				int i = x*4 + y*2 + z;
-				c[i][0] = x ? el.to[0] : el.from[0];
-				c[i][1] = y ? el.to[1] : el.from[1];
-				c[i][2] = z ? el.to[2] : el.from[2];
-			}
-
-	// Per-element rotation about rotOrigin (unchanged from before).
-	if (el.hasRotation && std::fabs(el.rotAngle) > 0.0001f) {
-		float a = el.rotAngle * kPi / 180.f;
-		float cs = std::cos(a), sn = std::sin(a);
-		for (auto &v : c) {
-			float x = v[0] - el.rotOrigin[0];
-			float y = v[1] - el.rotOrigin[1];
-			float z = v[2] - el.rotOrigin[2];
-			float nx = x, ny = y, nz = z;
-			if (el.rotAxis == 'x') { ny = y*cs - z*sn; nz = y*sn + z*cs; }
-			else if (el.rotAxis == 'y') { nx = x*cs + z*sn; nz = -x*sn + z*cs; }
-			else { nx = x*cs - y*sn; ny = x*sn + y*cs; }
-			v[0] = nx + el.rotOrigin[0];
-			v[1] = ny + el.rotOrigin[1];
-			v[2] = nz + el.rotOrigin[2];
-		}
-	}
-
-	// External transform (if provided). Pipeline matches Minecraft item rendering:
-	//   local -> displayScale -> displayRot (Z,X,Y) -> displayTrans
-	//         -> extraRot (Z,Y,X) -> baseScale -> handPos
-	// Each corner is centred (subtract 8) before the transform, then re-offset
-	// so the rest of the function (which subtracts 8 again) sees the final point.
-	if (xform) {
-		for (int i = 0; i < 8; ++i) {
-			float px = c[i][0] - 8.f;
-			float py = c[i][1] - 8.f;
-			float pz = c[i][2] - 8.f;
-
-			// 1. Display scale
-			px *= xform->displayScale[0];
-			py *= xform->displayScale[1];
-			pz *= xform->displayScale[2];
-
-			// 2. Display rotation: Z, then X, then Y
-			float a, ca, sa, t1, t2;
-			if (xform->displayRot[2] != 0.f) {
-				a = xform->displayRot[2] * kPi / 180.f; ca = std::cos(a); sa = std::sin(a);
-				t1 = px*ca - py*sa; t2 = px*sa + py*ca; px = t1; py = t2;
-			}
-			if (xform->displayRot[0] != 0.f) {
-				a = xform->displayRot[0] * kPi / 180.f; ca = std::cos(a); sa = std::sin(a);
-				t1 = py*ca - pz*sa; t2 = py*sa + pz*ca; py = t1; pz = t2;
-			}
-			if (xform->displayRot[1] != 0.f) {
-				a = xform->displayRot[1] * kPi / 180.f; ca = std::cos(a); sa = std::sin(a);
-				t1 = px*ca + pz*sa; t2 = -px*sa + pz*ca; px = t1; pz = t2;
-			}
-
-			// 3. Display translation
-			px += xform->displayTrans[0];
-			py += xform->displayTrans[1];
-			pz += xform->displayTrans[2];
-
-			// 4. Extra rotation (pose/arm): Z, Y, X
-			if (xform->extraRot[2] != 0.f) {
-				a = xform->extraRot[2] * kPi / 180.f; ca = std::cos(a); sa = std::sin(a);
-				t1 = px*ca - py*sa; t2 = px*sa + py*ca; px = t1; py = t2;
-			}
-			if (xform->extraRot[1] != 0.f) {
-				a = xform->extraRot[1] * kPi / 180.f; ca = std::cos(a); sa = std::sin(a);
-				t1 = px*ca + pz*sa; t2 = -px*sa + pz*ca; px = t1; pz = t2;
-			}
-			if (xform->extraRot[0] != 0.f) {
-				a = xform->extraRot[0] * kPi / 180.f; ca = std::cos(a); sa = std::sin(a);
-				t1 = py*ca - pz*sa; t2 = py*sa + pz*ca; py = t1; pz = t2;
-			}
-
-			// 5. Base scale
-			px *= xform->baseScale;
-			py *= xform->baseScale;
-			pz *= xform->baseScale;
-
-			// 6. Hand position
-			px += xform->handPos[0];
-			py += xform->handPos[1];
-			pz += xform->handPos[2];
-
-			c[i][0] = px + 8.f;
-			c[i][1] = py + 8.f;
-			c[i][2] = pz + 8.f;
-		}
-	}
-
-	// ---- unchanged from your existing function below this point ----
-	int ids[4];
-	if (side == "north") { int a[] = {6,2,0,4}; std::copy(a, a+4, ids); }
-	else if (side == "south") { int a[] = {3,7,5,1}; std::copy(a, a+4, ids); }
-	else if (side == "east") { int a[] = {7,6,4,5}; std::copy(a, a+4, ids); }
-	else if (side == "west") { int a[] = {2,3,1,0}; std::copy(a, a+4, ids); }
-	else if (side == "up") { int a[] = {2,6,7,3}; std::copy(a, a+4, ids); }
-	else { int a[] = {0,4,5,1}; std::copy(a, a+4, ids); }
-
-	float uv[4];
-	if (mf.explicitUV) { for (int i = 0; i < 4; i++) uv[i] = mf.uv[i]; }
-	else if (side == "north") { uv[0]=16.f-el.to[0]; uv[1]=16.f-el.to[1]; uv[2]=16.f-el.from[0]; uv[3]=16.f-el.from[1]; }
-	else if (side == "south") { uv[0]=el.from[0]; uv[1]=16.f-el.to[1]; uv[2]=el.to[0]; uv[3]=16.f-el.from[1]; }
-	else if (side == "west") { uv[0]=el.from[2]; uv[1]=16.f-el.to[1]; uv[2]=el.to[2]; uv[3]=16.f-el.from[1]; }
-	else if (side == "east") { uv[0]=16.f-el.to[2]; uv[1]=16.f-el.to[1]; uv[2]=16.f-el.from[2]; uv[3]=16.f-el.from[1]; }
-	else if (side == "up") { uv[0]=el.from[0]; uv[1]=el.from[2]; uv[2]=el.to[0]; uv[3]=el.to[2]; }
-	else { uv[0]=el.from[0]; uv[1]=16.f-el.to[2]; uv[2]=el.to[0]; uv[3]=16.f-el.from[2]; }
-
-	V3 p[4];
-	for (int i = 0; i < 4; i++)
-		p[i] = { c[ids[i]][0] - 8.f, c[ids[i]][1] - 8.f, c[ids[i]][2] - 8.f };
-
-	const float uvScale = std::max(1.f, mf.uvScale);
-	float u[4] = {uv[0]/uvScale, uv[2]/uvScale, uv[2]/uvScale, uv[0]/uvScale};
-	float v[4] = {uv[1]/uvScale, uv[1]/uvScale, uv[3]/uvScale, uv[3]/uvScale};
-	int turns = ((mf.rotation % 360) + 360) % 360 / 90;
-	for (int r = 0; r < turns; r++) {
-		float ou[4], ov[4];
-		for (int i = 0; i < 4; i++) { ou[i] = u[(i+3)%4]; ov[i] = v[(i+3)%4]; }
-		std::copy(ou, ou+4, u);
-		std::copy(ov, ov+4, v);
-	}
-	tri_vert(p[0], u[0], v[0]);
-	tri_vert(p[1], u[1], v[1]);
-	tri_vert(p[2], u[2], v[2]);
-	tri_vert(p[0], u[0], v[0]);
-	tri_vert(p[2], u[2], v[2]);
-	tri_vert(p[3], u[3], v[3]);
-}
-
-static void draw_held_model(Avatar *a, HeldItem &h,
-                            float handX, float handY, float handZ,
-                            float extraRotX = 0.f, float extraRotY = 0.f, float extraRotZ = 0.f)
-{
-	if (!h.is3D || h.elements.empty()) return;
-
-	gs_effect_t *eff = a->fx_effect ? a->fx_effect : obs_get_base_effect(OBS_EFFECT_DEFAULT);
-	if (!eff) return;
-
-	// Pick which transform to use.
-	const DisplayTransform *dt = nullptr;
-	if (h.hasItemTransform) dt = &h.itemTransform;
-	else {
-		auto it = h.display.find("thirdperson_righthand");
-		if (it != h.display.end()) dt = &it->second;
-	}
-
-	HeldTransform xf;
-	xf.baseScale = 0.375f;
-	xf.handPos[0] = handX;
-	xf.handPos[1] = handY;
-	xf.handPos[2] = handZ;
-	xf.extraRot[0] = extraRotX;
-	xf.extraRot[1] = extraRotY;
-	xf.extraRot[2] = extraRotZ;
-	if (dt) {
-		xf.displayScale[0] = dt->scale[0];
-		xf.displayScale[1] = dt->scale[1];
-		xf.displayScale[2] = dt->scale[2];
-		xf.displayRot[0]   = dt->rotation[0];
-		xf.displayRot[1]   = dt->rotation[1];
-		xf.displayRot[2]   = dt->rotation[2];
-		xf.displayTrans[0] = dt->translation[0] / 16.f;
-		xf.displayTrans[1] = dt->translation[1] / 16.f;
-		xf.displayTrans[2] = dt->translation[2] / 16.f;
-	}
-
-	// Group faces by texture.
-	struct FaceRef { const ModelElement *el; std::string side; ModelFace face; };
-	std::map<gs_texture_t *, std::vector<FaceRef>> batches;
-	const std::string root = a->item_dir + "/textures";
-	for (const ModelElement &el : h.elements) {
-		for (const auto &fk : el.faces) {
-			gs_texture_t *tex = nullptr;
-			if (fk.second.texture == "#avatar_skin") tex = a->skin_texture;
-			else                                     tex = model_texture(h, fk.second.texture, root);
-			if (tex) batches[tex].push_back({&el, fk.first, fk.second});
-		}
-	}
-	if (batches.empty()) return;
-
-	gs_eparam_t *img   = gs_effect_get_param_by_name(eff, "image");
-	gs_eparam_t *tintp = gs_effect_get_param_by_name(eff, "tint");
-
-	while (gs_effect_loop(eff, "Draw")) {
-		for (auto &kv : batches) {
-			gs_effect_set_texture(img, kv.first);
-			if (tintp) { vec4 tc = {1.f, 1.f, 1.f, 1.f}; gs_effect_set_vec4(tintp, &tc); }
-			gs_effect_update_params(eff);
-
-			gs_render_start(true);
-			for (const FaceRef &fr : kv.second)
-				emit_model_face(*fr.el, fr.side, fr.face, &xf);
-			gs_vertbuffer_t *vb = gs_render_save();
-			if (vb) {
-				gs_load_vertexbuffer(vb);
-				gs_draw(GS_TRIS, 0, 0);
-				gs_vertexbuffer_destroy(vb);
-			}
-		}
 	}
 }
 
@@ -3186,72 +3170,142 @@ void draw_scene(Avatar *a)
 	};
 
 	auto held_draw = [&]() {
+		const float deg = kPi / 180.f;
 		for (int slot = 0; slot < 2; ++slot) {
 			const HeldItem &hi = a->held[slot];
 			if (hi.mode == 0 || (hi.mode != 5 && !hi.tex)) continue;
 			const bool left = slot == 1;
 			const float sd = left ? -1.f : 1.f;
 			const bool vanilla = a->held_style == 1;
+
+			auto to_hand = [&]() {
+				root_in();
+				upper_in();
+				gs_matrix_translate3f(-sd * (4.f + aw / 2.f), 24.f, 0.f);
+				gs_matrix_rotaa4f(1.f, 0.f, 0.f, left ? larm : rarm);
+				gs_matrix_rotaa4f(0.f, 0.f, 1.f, left ? P.alz - 0.03f : P.arz + 0.03f);
+				gs_matrix_translate3f(0.f, -6.f, 0.f);
+				gs_matrix_rotaa4f(1.f, 0.f, 0.f, left ? lelbow : relbow);
+				gs_matrix_rotaa4f(0.f, 0.f, 1.f, left ? P.fzl : P.fzr);
+			};
+			auto vanilla_frame = [&]() {
+				gs_matrix_rotaa4f(1.f, 0.f, 0.f, kPi);
+				gs_matrix_translate3f(0.f, -4.f, 0.f);
+				gs_matrix_rotaa4f(1.f, 0.f, 0.f, -kPi * 0.5f);
+				gs_matrix_rotaa4f(0.f, 1.f, 0.f, kPi);
+				gs_matrix_translate3f(sd * 1.f, 2.f, -10.f);
+			};
+			auto draw_buffer = [&]() {
+				gs_vertbuffer_t *vb = gs_render_save();
+				if (vb) {
+					gs_load_vertexbuffer(vb);
+					gs_draw(GS_TRIS, 0, 0);
+					gs_vertexbuffer_destroy(vb);
+				}
+			};
+
 			if (hi.mode == 5 && hi.is3D) {
 				struct FaceRef { const ModelElement *el; std::string side; const ModelFace *face; gs_texture_t *tex; };
 				std::vector<FaceRef> faces;
-				for (const ModelElement &el : hi.elements) for (const auto &fk : el.faces) {
-					gs_texture_t *tx = (fk.second.texture == "#avatar_skin" || hi.useAvatarSkin)
-						? a->skin_texture
-						: model_texture(const_cast<HeldItem &>(hi), fk.second.texture, a->item_dir);
-					if (tx) faces.push_back({&el,fk.first,&fk.second,tx});
+				for (const ModelElement &el : hi.elements) {
+					for (const auto &fk : el.faces) {
+						gs_texture_t *tx = (fk.second.texture == "#avatar_skin" || hi.useAvatarSkin)
+							? a->skin_texture
+							: model_texture(const_cast<HeldItem &>(hi), fk.second.texture, a->item_dir);
+						if (tx) faces.push_back({&el, fk.first, &fk.second, tx});
+					}
 				}
+
+				float rx = 75.f, ry = 45.f, rz = 0.f;
+				float tx = 0.f, ty = 2.5f, tz = 0.f;
+				float sx = 0.375f, sy = 0.375f, sz = 0.375f;
+				auto dit = hi.display.find("thirdperson_righthand");
+				if (dit != hi.display.end()) {
+					const DisplayTransform &d = dit->second;
+					rx = d.rotation[0]; ry = d.rotation[1]; rz = d.rotation[2];
+					tx = d.translation[0]; ty = d.translation[1]; tz = d.translation[2];
+					sx = d.scale[0]; sy = d.scale[1]; sz = d.scale[2];
+				}
+
 				for (const FaceRef &fr : faces) {
-					bind(fr.tex, a->foil[4 + slot], hi.tint[0], hi.tint[1], hi.tint[2]);
+					float cr = 1.f, cg = 1.f, cb = 1.f;
+					if (fr.face->tinted && is_biome_green(hi.name)) {
+						cr = 0.47f; cg = 0.74f; cb = 0.27f;
+					}
+					bind(fr.tex, a->foil[4 + slot], cr, cg, cb);
+					const float tw = (float)gs_texture_get_width(fr.tex);
+					const float th = (float)gs_texture_get_height(fr.tex);
 					while (gs_effect_loop(cur_eff, "Draw")) {
-						root_in(); upper_in();
-						gs_matrix_translate3f(-sd * (4.f + aw / 2.f), 24.f, 0.f);
-						gs_matrix_rotaa4f(1.f,0.f,0.f,left?larm:rarm);
-						gs_matrix_rotaa4f(0.f,0.f,1.f,left?P.alz-0.03f:P.arz+0.03f);
-						gs_matrix_translate3f(0.f,-6.f,0.f);
-						gs_matrix_rotaa4f(1.f,0.f,0.f,left?lelbow:relbow);
-						gs_matrix_rotaa4f(0.f,0.f,1.f,left?P.fzl:P.fzr);
-						HeldDisp dp=held_disp(2,hi.name);float rx=dp.rx,ry=dp.ry,rz=dp.rz,tx=dp.tx,ty=dp.ty,tz=dp.tz,sx=dp.s,sy=dp.s,sz=dp.s;
-						const char *displayKey=left?"thirdperson_lefthand":"thirdperson_righthand";
-						auto dit=hi.display.find(displayKey);if(dit==hi.display.end())dit=hi.display.find("thirdperson_righthand");
-						if(dit!=hi.display.end()){const DisplayTransform &d=dit->second;rx=d.rotation[0];ry=d.rotation[1];rz=d.rotation[2];tx=d.translation[0]*0.375f;ty=d.translation[1]*0.375f;tz=d.translation[2]*0.375f;sx=d.scale[0];sy=d.scale[1];sz=d.scale[2];}
-						const float deg=kPi/180.f;
-						gs_matrix_rotaa4f(1.f,0.f,0.f,kPi);gs_matrix_translate3f(0.f,-4.f,0.f);
-						gs_matrix_rotaa4f(1.f,0.f,0.f,-kPi*0.5f);gs_matrix_rotaa4f(0.f,1.f,0.f,kPi);
-						gs_matrix_translate3f(sd*1.f,2.f,-10.f);gs_matrix_translate3f(sd*tx,ty,tz);
-						gs_matrix_rotaa4f(1.f,0.f,0.f,rx*deg);gs_matrix_rotaa4f(0.f,1.f,0.f,sd*ry*deg);gs_matrix_rotaa4f(0.f,0.f,1.f,sd*rz*deg);
-						gs_matrix_scale3f(sx*0.375f,sy*0.375f,sz*0.375f);
+						to_hand();
+						vanilla_frame();
+						gs_matrix_translate3f(sd * tx, ty, tz);
+						gs_matrix_rotaa4f(1.f, 0.f, 0.f, rx * deg);
+						gs_matrix_rotaa4f(0.f, 1.f, 0.f, sd * ry * deg);
+						gs_matrix_rotaa4f(0.f, 0.f, 1.f, sd * rz * deg);
+						gs_matrix_scale3f(sx, sy, sz);
 						if (hi.hasItemTransform) {
 							const DisplayTransform &it = hi.itemTransform;
-						gs_matrix_translate3f(sd*it.translation[0]*0.375f, it.translation[1]*0.375f, it.translation[2]*0.375f);
-						gs_matrix_rotaa4f(1.f,0.f,0.f,it.rotation[0]*deg);
-						gs_matrix_rotaa4f(0.f,1.f,0.f,sd*it.rotation[1]*deg);
-						gs_matrix_rotaa4f(0.f,0.f,1.f,sd*it.rotation[2]*deg);
-						gs_matrix_scale3f(it.scale[0],it.scale[1],it.scale[2]);
+							gs_matrix_translate3f(sd * it.translation[0] * 16.f, it.translation[1] * 16.f, it.translation[2] * 16.f);
+							gs_matrix_rotaa4f(1.f, 0.f, 0.f, it.rotation[0] * deg);
+							gs_matrix_rotaa4f(0.f, 1.f, 0.f, sd * it.rotation[1] * deg);
+							gs_matrix_rotaa4f(0.f, 0.f, 1.f, sd * it.rotation[2] * deg);
+							gs_matrix_scale3f(it.scale[0], it.scale[1], it.scale[2]);
 						}
-						// emit_model_face() already converts Minecraft 0..16 model coordinates
-						// into a centered -8..8 coordinate system. Do not center a second time.
-						gs_render_start(true);emit_model_face(*fr.el,fr.side,*fr.face);
-						gs_vertbuffer_t *vb=gs_render_save();if(vb){gs_load_vertexbuffer(vb);gs_draw(GS_TRIS,0,0);gs_vertexbuffer_destroy(vb);}
-						gs_matrix_pop();gs_matrix_pop();
+						gs_render_start(true);
+						emit_model_face(*fr.el, fr.side, *fr.face, tw, th);
+						draw_buffer();
+						gs_matrix_pop();
+						gs_matrix_pop();
 					}
 				}
 				continue;
 			}
+
 			const int parts_n = hi.mode == 3 ? 3 : 1;
 			for (int cp = 0; cp < parts_n; ++cp) {
 				gs_texture_t *tx = cp == 1 ? hi.top : (cp == 2 ? hi.bottom : hi.tex);
-				float r=hi.tint[0],g=hi.tint[1],b=hi.tint[2];
-				if(hi.mode==3&&cp==1&&hi.tint_top){r=0.47f;g=0.74f;b=0.27f;}
-				bind(tx,a->foil[4+slot],r,g,b);
-				if(light_on&&cur_tint_p){vec4 tc;vec4_set(&tc,cur_base[0]*0.9f,cur_base[1]*0.9f,cur_base[2]*0.9f,1.f);gs_effect_set_vec4(cur_tint_p,&tc);}
-				while(gs_effect_loop(cur_eff,"Draw")){
-					root_in();upper_in();gs_matrix_translate3f(-sd*(4.f+aw/2.f),24.f,0.f);
-					gs_matrix_rotaa4f(1.f,0.f,0.f,left?larm:rarm);gs_matrix_rotaa4f(0.f,0.f,1.f,left?P.alz-0.03f:P.arz+0.03f);
-					gs_matrix_translate3f(0.f,-6.f,0.f);gs_matrix_rotaa4f(1.f,0.f,0.f,left?lelbow:relbow);gs_matrix_rotaa4f(0.f,0.f,1.f,left?P.fzl:P.fzr);
-					if(vanilla||hi.mode==4){const HeldDisp dp=held_disp(hi.mode,hi.name);const float dptz=(hi.mode==4&&left)?12.f:dp.tz;const float deg=kPi/180.f;gs_matrix_rotaa4f(1.f,0.f,0.f,kPi);gs_matrix_translate3f(0.f,-4.f,0.f);gs_matrix_rotaa4f(1.f,0.f,0.f,-kPi*0.5f);gs_matrix_rotaa4f(0.f,1.f,0.f,kPi);gs_matrix_translate3f(sd*1.f,2.f,-10.f);gs_matrix_translate3f(sd*dp.tx,dp.ty,dptz);gs_matrix_rotaa4f(1.f,0.f,0.f,dp.rx*deg);gs_matrix_rotaa4f(0.f,1.f,0.f,sd*dp.ry*deg);gs_matrix_rotaa4f(0.f,0.f,1.f,sd*dp.rz*deg);gs_matrix_scale3f(dp.s,dp.s,dp.s);gs_matrix_translate3f(-8.f,-8.f,-8.f);}else if(hi.mode==3)gs_matrix_translate3f(0.f,-3.f,3.f);else{gs_matrix_translate3f(0.f,-5.f,1.f);if(hi.mode==1)gs_matrix_rotaa4f(1.f,0.f,0.f,0.9f);}
-					gs_render_start(true);if(hi.mode==4)emit_shield(hi);else if(hi.mode==3)emit_item_cube(cp,vanilla);else if(hi.mode==1)emit_item_voxels(hi,13.6f,0.2f,0.8f,vanilla);else emit_item_voxels(hi,8.8f,0.5f,0.7f,vanilla);
-					gs_vertbuffer_t *vb=gs_render_save();if(vb){gs_load_vertexbuffer(vb);gs_draw(GS_TRIS,0,0);gs_vertexbuffer_destroy(vb);}gs_matrix_pop();gs_matrix_pop();
+				float r = hi.tint[0], g = hi.tint[1], b = hi.tint[2];
+				if (hi.mode == 3 && cp == 1 && hi.tint_top) { r = 0.47f; g = 0.74f; b = 0.27f; }
+				bind(tx, a->foil[4 + slot], r, g, b);
+				if (light_on && cur_tint_p) {
+					vec4 tc;
+					vec4_set(&tc, cur_base[0] * 0.9f, cur_base[1] * 0.9f, cur_base[2] * 0.9f, 1.f);
+					gs_effect_set_vec4(cur_tint_p, &tc);
+				}
+				HeldDisp dp = held_disp(hi.mode, hi.name);
+				if (hi.mode == 1 || hi.mode == 2) {
+					auto dit = hi.display.find("thirdperson_righthand");
+					if (dit != hi.display.end()) {
+						const DisplayTransform &d = dit->second;
+						dp = HeldDisp{d.rotation[0], d.rotation[1], d.rotation[2],
+							      d.translation[0], d.translation[1], d.translation[2], d.scale[0]};
+					}
+				}
+				while (gs_effect_loop(cur_eff, "Draw")) {
+					to_hand();
+					if (vanilla || hi.mode == 4) {
+						const float dptz = (hi.mode == 4 && left) ? 12.f : dp.tz;
+						vanilla_frame();
+						gs_matrix_translate3f(sd * dp.tx, dp.ty, dptz);
+						gs_matrix_rotaa4f(1.f, 0.f, 0.f, dp.rx * deg);
+						gs_matrix_rotaa4f(0.f, 1.f, 0.f, sd * dp.ry * deg);
+						gs_matrix_rotaa4f(0.f, 0.f, 1.f, sd * dp.rz * deg);
+						gs_matrix_scale3f(dp.s, dp.s, dp.s);
+						gs_matrix_translate3f(-8.f, -8.f, -8.f);
+					} else if (hi.mode == 3) {
+						gs_matrix_translate3f(0.f, -3.f, 3.f);
+					} else {
+						gs_matrix_translate3f(0.f, -5.f, 1.f);
+						if (hi.mode == 1) gs_matrix_rotaa4f(1.f, 0.f, 0.f, 0.9f);
+					}
+					gs_render_start(true);
+					if (hi.mode == 4) emit_shield(hi);
+					else if (hi.mode == 3) emit_item_cube(cp, vanilla);
+					else if (hi.mode == 1) emit_item_voxels(hi, 13.6f, 0.2f, 0.8f, vanilla);
+					else emit_item_voxels(hi, 8.8f, 0.5f, 0.7f, vanilla);
+					draw_buffer();
+					gs_matrix_pop();
+					gs_matrix_pop();
 				}
 			}
 		}
@@ -4521,7 +4575,7 @@ static bool zip_extract_textures(const QByteArray &zip, const QString &out_dir, 
 		"item/", "block/", "entity/equipment/", "entity/shield",
 		"entity/chest/", "entity/skeleton/", "entity/wither_skeleton/",
 		"entity/zombie/", "entity/creeper/", "entity/piglin/",
-		"entity/enderdragon/", "entity/trident",
+		"entity/enderdragon/", "entity/trident", "entity/bed/",
 		"models/armor/", "particle/"
 	};
 	count = 0;
@@ -4644,7 +4698,7 @@ static AssetResult assets_prepare(const QString &want)
 	if (ver.isEmpty()) {
 		const QStringList cached = QDir(base).entryList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Time);
 		for (const QString &c : cached) {
-			if (QFile::exists(base + QLatin1Char('/') + c + QStringLiteral("/.done4"))) {
+			if (QFile::exists(base + QLatin1Char('/') + c + QStringLiteral("/.done5"))) {
 				ver = c;
 				break;
 			}
@@ -4656,7 +4710,7 @@ static AssetResult assets_prepare(const QString &want)
 	}
 
 	const QString dest = base + QLatin1Char('/') + ver;
-	if (QFile::exists(dest + QStringLiteral("/.done4"))) {
+	if (QFile::exists(dest + QStringLiteral("/.done5"))) {
 		r.ok = true;
 		r.root = dest;
 		r.version = ver;
@@ -4711,7 +4765,7 @@ static AssetResult assets_prepare(const QString &want)
 		r.error = QStringLiteral("no textures were found in the client file");
 		return r;
 	}
-	QFile done(dest + QStringLiteral("/.done4"));
+	QFile done(dest + QStringLiteral("/.done5"));
 	if (done.open(QIODevice::WriteOnly)) {
 		done.write(QByteArray::number(count));
 		done.close();
