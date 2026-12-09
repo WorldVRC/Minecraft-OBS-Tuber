@@ -3184,6 +3184,7 @@ void draw_scene(Avatar *a)
 
 	auto held_draw = [&]() {
 		const float deg = kPi / 180.f;
+		const float kHandX = 0.f;
 		for (int slot = 0; slot < 2; ++slot) {
 			const HeldItem &hi = a->held[slot];
 			if (hi.mode == 0 || (hi.mode != 5 && !hi.tex)) continue;
@@ -3206,7 +3207,7 @@ void draw_scene(Avatar *a)
 				gs_matrix_translate3f(0.f, -4.f, 0.f);
 				gs_matrix_rotaa4f(1.f, 0.f, 0.f, -kPi * 0.5f);
 				gs_matrix_rotaa4f(0.f, 1.f, 0.f, kPi);
-				gs_matrix_translate3f(sd * 1.f, 2.f, -10.f);
+				gs_matrix_translate3f(sd * kHandX, 2.f, -10.f);
 			};
 			auto draw_buffer = [&]() {
 				gs_vertbuffer_t *vb = gs_render_save();
@@ -3232,12 +3233,20 @@ void draw_scene(Avatar *a)
 				float rx = 75.f, ry = 45.f, rz = 0.f;
 				float tx = 0.f, ty = 2.5f, tz = 0.f;
 				float sx = 0.375f, sy = 0.375f, sz = 0.375f;
-				auto dit = hi.display.find("thirdperson_righthand");
+				auto dit = hi.display.end();
+				if (left) dit = hi.display.find("thirdperson_lefthand");
+				if (dit == hi.display.end()) dit = hi.display.find("thirdperson_righthand");
 				if (dit != hi.display.end()) {
 					const DisplayTransform &d = dit->second;
 					rx = d.rotation[0]; ry = d.rotation[1]; rz = d.rotation[2];
 					tx = d.translation[0]; ty = d.translation[1]; tz = d.translation[2];
 					sx = d.scale[0]; sy = d.scale[1]; sz = d.scale[2];
+				}
+				if (hi.specialKind == "trident") {
+					rx = 0.f; ry = -90.f; rz = 10.f;
+					tx = 0.f; ty = 7.f; tz = 0.5f;
+					sx = sy = sz = 0.75f;
+					if (left) { ry = -ry; rz = -rz; tx = -tx; }
 				}
 
 				for (const FaceRef &fr : faces) {
@@ -3287,11 +3296,17 @@ void draw_scene(Avatar *a)
 				}
 				HeldDisp dp = held_disp(hi.mode, hi.name);
 				if (hi.mode == 1 || hi.mode == 2) {
-					auto dit = hi.display.find("thirdperson_righthand");
+					auto dit = hi.display.end();
+					if (left) dit = hi.display.find("thirdperson_lefthand");
+					if (dit == hi.display.end()) dit = hi.display.find("thirdperson_righthand");
 					if (dit != hi.display.end()) {
 						const DisplayTransform &d = dit->second;
 						dp = HeldDisp{d.rotation[0], d.rotation[1], d.rotation[2],
 							      d.translation[0], d.translation[1], d.translation[2], d.scale[0]};
+					} else if (left) {
+						dp.ry = -dp.ry;
+						dp.rz = -dp.rz;
+						dp.tx = -dp.tx;
 					}
 				}
 				while (gs_effect_loop(cur_eff, "Draw")) {
