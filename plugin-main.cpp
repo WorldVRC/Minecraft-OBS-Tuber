@@ -3243,8 +3243,8 @@ void draw_scene(Avatar *a)
 					sx = d.scale[0]; sy = d.scale[1]; sz = d.scale[2];
 				}
 				if (hi.specialKind == "trident") {
-					rx = 0.f; ry = -90.f; rz = 10.f;
-					tx = 0.f; ty = 7.f; tz = 0.5f;
+					rx = 0.f; ry = -90.f; rz = 190.f;
+					tx = 0.f; ty = -11.f; tz = 0.5f;
 					sx = sy = sz = 0.75f;
 					if (left) { ry = -ry; rz = -rz; tx = -tx; }
 				}
