@@ -2959,7 +2959,15 @@ void sa_tick(void *data, float dt)
 		a->zcr_s += (a->zcr.load() - a->zcr_s) * std::min(1.f, dt * 12.f);
 		a->vis_hold -= dt;
 		int want = 0;
-		if (a->open > 0.12f) want = a->zcr_s > 2600.f ? 3 : (a->zcr_s < 1000.f ? 2 : 1);
+		if (a->open > 0.12f) {
+			// Five active mouth shapes selected from progressively higher
+			// zero-crossing bands. 0 remains the closed/silent state.
+			if (a->zcr_s < 800.f) want = 2;       // narrow / closed vowel
+			else if (a->zcr_s < 1500.f) want = 1;  // neutral vowel
+			else if (a->zcr_s < 2200.f) want = 4;  // rounded vowel
+			else if (a->zcr_s < 3000.f) want = 3;  // teeth / spread vowel
+			else want = 5;                         // wide, energetic vowel
+		}
 		if (want != a->vis && (a->vis_hold <= 0.f || want == 0)) {
 			a->vis = want;
 			a->vis_hold = 0.07f;
@@ -3915,6 +3923,12 @@ void draw_scene(Avatar *a)
 						return c >= mc0 + trim && c <= mc1 - trim;
 					}
 					if (vis == 3) return r <= mr0 + (int)std::ceil(ch * 0.5f) - 1;
+					if (vis == 4) {
+						const int trim = (int)std::floor(cw * 0.18f);
+						return c >= mc0 + trim && c <= mc1 - trim &&
+						       r >= mr0 + (int)std::floor(ch * 0.12f) &&
+						       r <= mr1 - (int)std::floor(ch * 0.12f);
+					}
 					return true;
 				};
 				vec4 tongue;
@@ -3922,7 +3936,7 @@ void draw_scene(Avatar *a)
 				for (int r = 0; r < 8; r++)
 					for (int c = 0; c < 8; c++)
 						if (m[r][c] == 5 && allowed(r, c)) cell(r, c, mcol);
-				if ((open > 0.55f || E == 8) && vis != 3)
+				if ((open > 0.55f || E == 8) && vis != 3 && vis != 4)
 					for (int r = 0; r < 8; r++)
 						for (int c = 0; c < 8; c++)
 							if (m[r][c] == 6 && allowed(r, c)) cell(r, c, tongue);
@@ -3932,6 +3946,8 @@ void draw_scene(Avatar *a)
 				if (vis == 1) bw = mw * 0.75f;
 				else if (vis == 2) bw = mw * 0.4f;
 				else if (vis == 3) mh = closed_h + (mh - closed_h) * 0.45f;
+				else if (vis == 4) { bw = mw * 0.55f; mh = closed_h + (mh - closed_h) * 0.8f; }
+				else if (vis == 5) { bw = mw; mh = closed_h + (mh - closed_h) * 1.15f; }
 				bw = std::max(1.f, snap(bw));
 				mh = std::max(closed_h, snap(mh));
 				float mt, mb2;
