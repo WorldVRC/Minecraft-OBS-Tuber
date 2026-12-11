@@ -216,8 +216,8 @@ struct Particle {
 };
 
 const int kEyeTypeCount = 7;
-const int kPoseCount = 14;
-const int kExprCount = 8;
+const int kPoseCount = 15;
+const int kExprCount = 10;
 const int kViewCount = 5;
 const int kFxCount = 12;
 const int kArmorMatCount = 6;
@@ -241,15 +241,26 @@ const char *kDefaultMap = "........\n"
 const char *kTintEffect = R"(
 uniform float4x4 ViewProj;
 uniform texture2d image;
+uniform texture2d glint_tex;
 uniform float4 tint = {1.0, 1.0, 1.0, 1.0};
 uniform float4 flash = {0.0, 0.0, 0.0, 0.0};
 uniform float glint_amount = 0.0;
 uniform float glint_time = 0.0;
+uniform float glint_has = 0.0;
+uniform float glint_scale = 8.0;
+uniform float glint_strength = 0.75;
+uniform float2 glint_off = {0.0, 0.0};
 
 sampler_state def_sampler {
 	Filter   = Point;
 	AddressU = Clamp;
 	AddressV = Clamp;
+};
+
+sampler_state glint_sampler {
+	Filter   = Point;
+	AddressU = Wrap;
+	AddressV = Wrap;
 };
 
 struct VertInOut {
@@ -268,17 +279,23 @@ VertInOut VSTint(VertInOut vert_in)
 float4 PSTint(VertInOut vert_in) : TARGET
 {
 	float4 c = image.Sample(def_sampler, vert_in.uv);
-
-	// Transparent texels must not write to the depth buffer. Discard them
-	// before the fragment reaches the depth/blend stages, while preserving
-	// partially transparent texels for antialiasing and translucent effects.
 	clip(c.a - 0.01);
 
-	float2 g = vert_in.uv * 8.0;
-	float b1 = 0.5 + 0.5 * sin((g.x + g.y * 0.5) * 6.2831853 + glint_time * 2.2);
-	float b2 = 0.5 + 0.5 * sin((g.y - g.x * 0.4) * 5.0 - glint_time * 1.5);
-	float k = smoothstep(0.35, 1.0, b1 * b2 + 0.1 * b1);
-	float3 rgb = c.rgb * tint.rgb + flash.rgb + float3(0.55, 0.28, 1.0) * k * glint_amount;
+	float3 rgb = c.rgb * tint.rgb + flash.rgb;
+	if (glint_amount > 0.0) {
+		if (glint_has > 0.5) {
+			float2 p = vert_in.uv * glint_scale;
+			float2 q = float2(0.98480775 * p.x - 0.17364818 * p.y, 0.17364818 * p.x + 0.98480775 * p.y) + glint_off;
+			float3 gl = glint_tex.Sample(glint_sampler, q).rgb * glint_strength;
+			rgb += gl * gl;
+		} else {
+			float2 g = vert_in.uv * 8.0;
+			float b1 = 0.5 + 0.5 * sin((g.x + g.y * 0.5) * 6.2831853 + glint_time * 2.2);
+			float b2 = 0.5 + 0.5 * sin((g.y - g.x * 0.4) * 5.0 - glint_time * 1.5);
+			float k = smoothstep(0.35, 1.0, b1 * b2 + 0.1 * b1);
+			rgb += float3(0.55, 0.28, 1.0) * k * 0.6;
+		}
+	}
 	return float4(rgb, c.a * tint.a);
 }
 
@@ -395,6 +412,34 @@ struct Avatar {
 
 	std::atomic<float> rms{0.f};
 	std::atomic<uint64_t> rms_time{0};
+	std::atomic<float> zcr{1500.f};
+	float zcr_s = 1500.f;
+	int vis = 0;
+	float vis_hold = 0.f;
+	bool visemes = true;
+
+	gs_texture_t *shadow_tex = nullptr;
+	gs_texture_t *glint_item = nullptr;
+	gs_texture_t *glint_entity = nullptr;
+	std::string glint_dir;
+	float glint_strength = 0.75f;
+	float glint_speed = 0.5f;
+	bool shadow_on = true;
+	float shadow_strength = 0.6f;
+	float shadow_size = 1.f;
+
+	float body_follow = 0.35f;
+	float squash_amount = 1.f;
+	Spring by, bl, sq;
+	float prev_yb = 0.f;
+
+	bool idle_on = true;
+	float idle_delay = 8.f;
+	float silent = 0.f;
+	float idle_next = 0.f;
+	float idle_left = 0.f;
+	int idle_pose = -1;
+	int eff_pose = 0;
 	float open = 0.f;
 	float prev_open = 0.f;
 	float talk = 0.f;
@@ -434,9 +479,23 @@ void audio_cb(void *param, obs_source_t *, const struct audio_data *audio, bool 
 	if (!muted && audio->frames && audio->data[0]) {
 		const float *d = reinterpret_cast<const float *>(audio->data[0]);
 		double sum = 0.0;
-		for (uint32_t i = 0; i < audio->frames; i++)
+		uint32_t cross = 0;
+		int sign = 0;
+		for (uint32_t i = 0; i < audio->frames; i++) {
 			sum += (double)d[i] * d[i];
+			const int s = d[i] > 0.004f ? 1 : (d[i] < -0.004f ? -1 : 0);
+			if (s) {
+				if (sign && s != sign) cross++;
+				sign = s;
+			}
+		}
 		level = (float)std::sqrt(sum / audio->frames);
+		if (level > 0.003f) {
+			struct obs_audio_info oai;
+			float rate = 48000.f;
+			if (obs_get_audio_info(&oai)) rate = (float)oai.samples_per_sec;
+			a->zcr.store((float)cross * 0.5f * rate / (float)audio->frames);
+		}
 	}
 	a->rms.store(level);
 	a->rms_time.store(os_gettime_ns());
@@ -550,6 +609,54 @@ void load_cape(Avatar *a)
 	}
 	if (a->cape_path.empty()) return;
 	a->cape_texture = gs_texture_create_from_file(a->cape_path.c_str());
+}
+
+void load_glints(Avatar *a)
+{
+	if (a->glint_item) { gs_texture_destroy(a->glint_item); a->glint_item = nullptr; }
+	if (a->glint_entity) { gs_texture_destroy(a->glint_entity); a->glint_entity = nullptr; }
+	if (a->item_dir.empty()) return;
+	std::string base = a->item_dir;
+	if (base.back() != '/' && base.back() != '\\') base += '/';
+	const std::string dirs[2] = {base + "misc/", base + "textures/misc/"};
+	for (const std::string &d : dirs) {
+		if (!a->glint_item) a->glint_item = gs_texture_create_from_file((d + "enchanted_glint_item.png").c_str());
+		if (!a->glint_entity) a->glint_entity = gs_texture_create_from_file((d + "enchanted_glint_entity.png").c_str());
+	}
+}
+
+gs_texture_t *make_shadow_texture()
+{
+	const int N = 64;
+	std::vector<uint8_t> px((size_t)N * N * 4, 255);
+	for (int y = 0; y < N; ++y) {
+		for (int x = 0; x < N; ++x) {
+			const float dx = ((float)x + 0.5f) / N * 2.f - 1.f;
+			const float dy = ((float)y + 0.5f) / N * 2.f - 1.f;
+			float v = std::clamp(1.f - std::sqrt(dx * dx + dy * dy), 0.f, 1.f);
+			v = v * v * (3.f - 2.f * v);
+			px[((size_t)y * N + x) * 4 + 3] = (uint8_t)(v * 255.f);
+		}
+	}
+	const uint8_t *data = px.data();
+	return gs_texture_create(N, N, GS_RGBA, 1, &data, 0);
+}
+
+void textured_floor(float hx, float hz, float y)
+{
+	gs_render_start(true);
+	gs_texcoord(0.f, 0.f, 0); gs_vertex3f(-hx, y, -hz);
+	gs_texcoord(1.f, 0.f, 0); gs_vertex3f(hx, y, -hz);
+	gs_texcoord(1.f, 1.f, 0); gs_vertex3f(hx, y, hz);
+	gs_texcoord(0.f, 0.f, 0); gs_vertex3f(-hx, y, -hz);
+	gs_texcoord(1.f, 1.f, 0); gs_vertex3f(hx, y, hz);
+	gs_texcoord(0.f, 1.f, 0); gs_vertex3f(-hx, y, hz);
+	gs_vertbuffer_t *vb = gs_render_save();
+	if (vb) {
+		gs_load_vertexbuffer(vb);
+		gs_draw(GS_TRIS, 0, 0);
+		gs_vertexbuffer_destroy(vb);
+	}
 }
 
 void parse_face_map(Avatar *a, const std::string &txt)
@@ -2247,6 +2354,17 @@ Pose pose_target(int idx, float t)
 		p.lean = 0.12f;
 		break;
 	}
+	case 14: {
+		float s = 0.5f + 0.5f * std::sin(t * 1.3f);
+		p.arx = p.alx = -2.9f * (0.4f + 0.6f * s);
+		p.arz = -0.35f;
+		p.alz = 0.35f;
+		p.elr = p.ell = -0.1f;
+		p.lean = -0.14f * s;
+		p.hp = -0.3f * s;
+		p.lift = 0.5f * s;
+		break;
+	}
 	default: break;
 	}
 	return p;
@@ -2330,6 +2448,16 @@ void sa_update(void *data, obs_data_t *s)
 	a->fx_speed = (float)obs_data_get_double(s, "fx_speed");
 	a->fx_size = (float)obs_data_get_double(s, "fx_size");
 	a->fx_wind = (float)obs_data_get_double(s, "fx_wind");
+	a->shadow_on = obs_data_get_bool(s, "shadow_on");
+	a->shadow_strength = (float)obs_data_get_double(s, "shadow_strength");
+	a->shadow_size = (float)obs_data_get_double(s, "shadow_size");
+	a->body_follow = (float)obs_data_get_double(s, "body_follow");
+	a->squash_amount = (float)obs_data_get_double(s, "squash");
+	a->idle_on = obs_data_get_bool(s, "idle_on");
+	a->idle_delay = (float)obs_data_get_double(s, "idle_delay");
+	a->visemes = obs_data_get_bool(s, "mouth_visemes");
+	a->glint_strength = (float)obs_data_get_double(s, "glint_strength");
+	a->glint_speed = (float)obs_data_get_double(s, "glint_speed");
 
 	std::string armor_dir = eff_dir(obs_data_get_string(s, "armor_dir"), assets_dir, a->assets_auto, "");
 	bool armor_changed = armor_dir != a->armor_dir;
@@ -2348,6 +2476,12 @@ void sa_update(void *data, obs_data_t *s)
 	const std::string item_dir = eff_dir("", assets_dir, a->assets_auto, "");
 	const bool item_dir_changed = item_dir != a->item_dir;
 	a->item_dir = item_dir;
+	if (item_dir != a->glint_dir) {
+		a->glint_dir = item_dir;
+		obs_enter_graphics();
+		load_glints(a);
+		obs_leave_graphics();
+	}
 	const char *held_keys[2] = {"held_item", "held_item_off"};
 	for (int i = 0; i < 2; ++i) {
 		const std::string nm = obs_data_get_string(s, held_keys[i]);
@@ -2501,6 +2635,16 @@ bool remove_cape_clicked(obs_properties_t *, obs_property_t *, void *data)
 	obs_source_update(a->self, st);
 	obs_data_release(st);
 	return true;
+	obs_data_set_default_bool(s, "shadow_on", true);
+	obs_data_set_default_double(s, "shadow_strength", 0.6);
+	obs_data_set_default_double(s, "shadow_size", 1.0);
+	obs_data_set_default_double(s, "body_follow", 0.35);
+	obs_data_set_default_double(s, "squash", 1.0);
+	obs_data_set_default_bool(s, "idle_on", true);
+	obs_data_set_default_double(s, "idle_delay", 8.0);
+	obs_data_set_default_bool(s, "mouth_visemes", true);
+	obs_data_set_default_double(s, "glint_strength", 0.75);
+	obs_data_set_default_double(s, "glint_speed", 0.5);
 }
 
 obs_properties_t *sa_props(void *)
@@ -2553,14 +2697,17 @@ obs_properties_t *sa_props(void *)
 	obs_properties_add_group(p, "layers_group", "3D Skin Layers and Cape", OBS_GROUP_NORMAL, layers);
 	obs_properties_t *pg = obs_properties_create();
 	obs_property_t *po = obs_properties_add_list(pg, "pose", "Pose", OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_INT);
-	const char *pnames[kPoseCount] = {"Standing", "Sitting", "Wave", "Cheer", "Shrug", "Hands on hips",
+		const char *pnames[kPoseCount] = {"Standing", "Sitting", "Wave", "Cheer", "Shrug", "Hands on hips",
 					  "Arms crossed", "Thinking", "Dozing", "Lean forward", "Hop", "Float",
-					  "Walk", "Run"};
+					  "Walk", "Run", "Stretch"};
+	const char *enames[kExprCount] = {"None", "Blush", "Sweat drop", "Tears", "Anger mark", "Gloom", "Tired", "Wink",
+					  "Surprised", "Hearts"};
 	for (int i = 0; i < kPoseCount; i++) obs_property_list_add_int(po, pnames[i], i);
 	obs_properties_add_bool(pg, "sitting", "Sitting (overrides pose)");
 	obs_property_t *ex = obs_properties_add_list(pg, "expression", "Expression", OBS_COMBO_TYPE_LIST,
 						     OBS_COMBO_FORMAT_INT);
-	const char *enames[kExprCount] = {"None", "Blush", "Sweat drop", "Tears", "Anger mark", "Gloom", "Tired", "Wink"};
+	const char *enames[kExprCount] = {"None", "Blush", "Sweat drop", "Tears", "Anger mark", "Gloom", "Tired", "Wink",
+					  "Surprised", "Hearts"};
 	for (int i = 0; i < kExprCount; i++) obs_property_list_add_int(ex, enames[i], i);
 	obs_properties_add_group(p, "pose_group", "Pose and expression", OBS_GROUP_NORMAL, pg);
 
@@ -2665,6 +2812,21 @@ obs_properties_t *sa_props(void *)
 	obs_properties_add_button(tg, "assets_now", "Download / refresh now", assets_refresh_clicked);
 	obs_properties_add_group(p, "assets_group", "Minecraft textures (items, armor, particles)", OBS_GROUP_NORMAL, tg);
 
+	obs_properties_t *sg = obs_properties_create();
+	obs_properties_add_bool(sg, "shadow_on", "Ground shadow");
+	obs_properties_add_float_slider(sg, "shadow_strength", "Shadow strength", 0.0, 1.0, 0.05);
+	obs_properties_add_float_slider(sg, "shadow_size", "Shadow size", 0.5, 2.0, 0.05);
+	obs_properties_add_float_slider(sg, "glint_strength", "Enchant glint strength", 0.0, 1.0, 0.05);
+	obs_properties_add_float_slider(sg, "glint_speed", "Enchant glint speed", 0.0, 1.0, 0.05);
+	obs_properties_add_group(p, "shadow_group", "Shadow and glint", OBS_GROUP_NORMAL, sg);
+
+	obs_properties_t *mg = obs_properties_create();
+	obs_properties_add_float_slider(mg, "body_follow", "Torso follows the look direction", 0.0, 1.0, 0.05);
+	obs_properties_add_float_slider(mg, "squash", "Squash and stretch", 0.0, 2.0, 0.05);
+	obs_properties_add_bool(mg, "idle_on", "Idle behaviors when quiet");
+	obs_properties_add_float_slider(mg, "idle_delay", "Quiet time before idling (s)", 2.0, 60.0, 0.5);
+	obs_properties_add_bool(mg, "mouth_visemes", "Block mouth shapes (ah / oh / ee)");
+	obs_properties_add_group(p, "motion_group", "Body motion", OBS_GROUP_NORMAL, mg);
 	obs_properties_add_float_slider(p, "sway", "Head sway and idle motion", 0.0, 3.0, 0.05);
 	obs_properties_add_float_slider(p, "bounce", "Talk reaction", 0.0, 3.0, 0.05);
 	return p;
@@ -2736,6 +2898,7 @@ void *sa_create(obs_data_t *settings, obs_source_t *source)
 		obs_log(LOG_WARNING, "skin avatar: particle tint shader failed (%s); particles will be untinted",
 			fx_error ? fx_error : "unknown error");
 	bfree(fx_error);
+	a->shadow_tex = make_shadow_texture();
 	obs_leave_graphics();
 
 	sa_update(a, settings);
@@ -2755,6 +2918,9 @@ void sa_destroy(void *data)
 	detach_audio(a);
 	obs_enter_graphics();
 	if (a->skin_texture) gs_texture_destroy(a->skin_texture);
+	if (a->shadow_tex) gs_texture_destroy(a->shadow_tex);
+	if (a->glint_item) gs_texture_destroy(a->glint_item);
+	if (a->glint_entity) gs_texture_destroy(a->glint_entity);
 	if (a->cape_texture) gs_texture_destroy(a->cape_texture);
 	clear_fx_textures(a);
 	clear_held(a, 0);
@@ -2791,6 +2957,17 @@ void sa_tick(void *data, float dt)
 	float rate = target > a->open ? 28.f : 12.f;
 	a->open += (target - a->open) * std::min(1.f, dt * rate);
 
+	{
+		a->zcr_s += (a->zcr.load() - a->zcr_s) * std::min(1.f, dt * 12.f);
+		a->vis_hold -= dt;
+		int want = 0;
+		if (a->open > 0.12f) want = a->zcr_s > 2600.f ? 3 : (a->zcr_s < 1000.f ? 2 : 1);
+		if (want != a->vis && (a->vis_hold <= 0.f || want == 0)) {
+			a->vis = want;
+			a->vis_hold = 0.07f;
+		}
+	}
+
 	if (a->blink_on) {
 		a->next_blink -= dt;
 		if (a->next_blink <= 0.f) { start_blink(a, true); a->next_blink = rnd(a->blink_min, a->blink_max); }
@@ -2803,7 +2980,43 @@ void sa_tick(void *data, float dt)
 		if (a->double_gap <= 0.f) a->blink_left = a->blink_ms / 1000.f;
 	}
 
-	Pose tg = pose_target(a->sitting ? 1 : a->pose, t);
+	{
+		const bool quiet = a->open < 0.05f && a->talk < 0.06f;
+		if (!a->idle_on || !quiet || a->pose != 0 || a->sitting) {
+			a->silent = 0.f;
+			a->idle_pose = -1;
+			a->idle_left = 0.f;
+			a->idle_next = 0.f;
+		} else {
+			a->silent += dt;
+			if (a->idle_pose >= 0) {
+				a->idle_left -= dt;
+				if (a->idle_left <= 0.f) {
+					a->idle_pose = -1;
+					a->idle_next = rnd(a->idle_delay * 0.4f, a->idle_delay * 0.9f);
+				}
+			} else if (a->silent >= a->idle_delay) {
+				a->idle_next -= dt;
+				if (a->idle_next <= 0.f) {
+					const float r = rnd(0.f, 1.f);
+					if (a->silent > a->idle_delay * 6.f && r < 0.5f) {
+						a->idle_pose = 8;
+						a->idle_left = rnd(12.f, 24.f);
+					} else if (a->silent > a->idle_delay * 3.f && r < 0.45f) {
+						a->idle_pose = 1;
+						a->idle_left = rnd(10.f, 20.f);
+					} else {
+						static const int opts[3] = {14, 4, 7};
+						a->idle_pose = opts[(int)rnd(0.f, 2.99f)];
+						a->idle_left = rnd(3.f, 6.f);
+					}
+				}
+			}
+		}
+		a->eff_pose = a->sitting ? 1 : (a->idle_pose >= 0 ? a->idle_pose : a->pose);
+	}
+
+	Pose tg = pose_target(a->eff_pose, t);
 	float kk = 1.f - std::exp(-dt * 9.f);
 	float *c = reinterpret_cast<float *>(&a->cur);
 	const float *g = reinterpret_cast<const float *>(&tg);
@@ -2824,9 +3037,19 @@ void sa_tick(void *data, float dt)
 	a->armR.step(a->talk * 0.35f * nz(t * 1.3f, 3.f) * a->bounce, 40.f, 7.f, dt);
 	a->armL.step(a->talk * 0.35f * nz(t * 1.1f, 7.f) * a->bounce, 40.f, 7.f, dt);
 
+	{
+		const float yb = a->cur.lift + std::clamp(a->bob.x, -1.5f, 3.f);
+		const float vy = (yb - a->prev_yb) / std::max(dt, 0.001f);
+		if (a->prev_yb > 0.2f && yb <= 0.2f && vy < -3.f)
+			a->sq.v += std::clamp(vy * 0.1f, -2.4f, 0.f) * a->squash_amount;
+		const float st = std::min(0.14f, std::fabs(vy) * 0.006f) * a->squash_amount;
+		a->sq.step(st, 140.f, 9.f, dt);
+		a->sq.x = std::clamp(a->sq.x, -0.3f, 0.3f);
+		a->prev_yb = yb;
+	}
+
+	const float bf = std::clamp(a->body_follow, 0.f, 1.f);
 	if (a->cursor_follow) {
-		// Head (and optionally pupils) track the mouse. Right on the screen is the avatar's
-		// right as seen by the viewer; "Mirror left and right" flips it.
 		float nx = g_cursor_x.load();
 		float ny = g_cursor_y.load();
 		if (a->cursor_invert) nx = -nx;
@@ -2841,6 +3064,7 @@ void sa_tick(void *data, float dt)
 		a->next_look -= dt;
 		if (a->next_look <= 0.f) {
 			a->next_look = rnd(1.5f, 4.f);
+			const float wide = (a->idle_on && a->silent > a->idle_delay) ? 2.2f : 1.f;
 			float r = rnd(0.f, 1.f);
 			if (r < 0.45f) {
 				a->gaze_x = 0; a->gaze_y = 0;
@@ -2850,15 +3074,17 @@ void sa_tick(void *data, float dt)
 			} else {
 				a->gaze_x = r < 0.72f ? -1 : 1;
 				a->gaze_y = rnd(0.f, 1.f) < 0.3f ? (rnd(0.f, 1.f) < 0.5f ? -1 : 1) : 0;
-				a->look_yaw = a->gaze_x * rnd(0.08f, 0.22f) * a->sway;
+				a->look_yaw = a->gaze_x * rnd(0.08f, 0.22f) * a->sway * wide;
 				a->look_pitch = a->gaze_y * 0.07f * a->sway;
 				a->look_roll = -a->gaze_x * 0.04f * a->sway;
 			}
 		}
 	}
-	a->hy.step(a->look_yaw + nz(t * 0.5f, 1.f) * 0.02f * a->sway, 28.f, 9.f, dt);
-	a->hp.step(a->look_pitch + nz(t * 0.45f, 4.f) * 0.015f * a->sway, 28.f, 9.f, dt);
+	a->hy.step(a->look_yaw * (1.f - bf) + nz(t * 0.5f, 1.f) * 0.02f * a->sway, 28.f, 9.f, dt);
+	a->hp.step(a->look_pitch * (1.f - 0.5f * bf) + nz(t * 0.45f, 4.f) * 0.015f * a->sway, 28.f, 9.f, dt);
 	a->hr.step(a->look_roll + nz(t * 0.4f, 8.f) * 0.012f * a->sway, 28.f, 9.f, dt);
+	a->by.step(a->look_yaw * bf, 20.f, 8.f, dt);
+	a->bl.step(a->look_pitch * 0.5f * bf, 20.f, 8.f, dt);
 	a->sway_x = nz(t * 0.3f, 11.f) * 0.3f * a->sway;
 	a->sway_roll = nz(t * 0.27f, 5.f) * 0.02f * a->sway;
 
@@ -2870,12 +3096,9 @@ void sa_tick(void *data, float dt)
 	float old_yaw = a->yaw_eff;
 	a->yaw_eff += (ty - a->yaw_eff) * (1.f - std::exp(-dt * 5.f));
 	float turn_rate = (a->yaw_eff - old_yaw) / std::max(dt, 0.001f);
-	// Positive X rotation sends the hanging lower edge backward (away from
-	// the torso).  The previous negative rest angle folded it through the body.
 	float cape_angle = 0.10f - std::sin(t * 1.7f) * 0.035f
 			 - std::clamp(turn_rate * 0.0025f, -0.35f, 0.35f)
 			 - std::clamp(a->bob.v * -0.003f, -0.25f, 0.25f);
-	// Never let the bottom swing forward through the torso.
 	float cape_target = std::clamp(cape_angle, 0.06f, 0.75f) * a->cape_strength;
 	a->cape_spring.step(cape_target, 18.f, 5.5f, dt);
 
@@ -2910,6 +3133,10 @@ void draw_scene(Avatar *a)
 	float relbow = P.elr - 0.06f - a->talk * 0.35f * (0.5f + 0.5f * nz(t * 2.1f, 5.f));
 	float lelbow = P.ell - 0.06f - a->talk * 0.35f * (0.5f + 0.5f * nz(t * 1.9f, 9.f));
 
+		const float body_yaw = a->by.x;
+	const float body_lean = a->bl.x;
+	const float sq_y = 1.f + a->sq.x;
+	const float sq_xz = 1.f / std::sqrt(std::max(0.5f, sq_y));
 	float aspect = (float)a->width / (float)a->height;
 	float dist = 46.f / std::max(0.1f, a->cam_zoom);
 
@@ -2925,7 +3152,8 @@ void draw_scene(Avatar *a)
 		gs_matrix_push();
 		float offset_x = a->position_x * view_half_width(a) / 100.f;
 		float offset_y = a->position_y * view_half_height(a) / 100.f;
-		gs_matrix_translate3f(offset_x + a->sway_x, offset_y + body_y, 0.f);
+				gs_matrix_translate3f(offset_x + a->sway_x, offset_y + body_y, 0.f);
+		gs_matrix_scale3f(sq_xz, sq_y, sq_xz);
 		gs_matrix_translate3f(0.f, 12.f, 0.f);
 		gs_matrix_rotaa4f(0.f, 1.f, 0.f, a->yaw_eff * kPi / 180.f);
 		gs_matrix_rotaa4f(0.f, 0.f, 1.f, a->sway_roll);
@@ -2934,7 +3162,8 @@ void draw_scene(Avatar *a)
 	auto upper_in = [&]() {
 		gs_matrix_push();
 		gs_matrix_translate3f(0.f, 12.f + br, 0.f);
-		gs_matrix_rotaa4f(1.f, 0.f, 0.f, P.lean);
+				gs_matrix_rotaa4f(0.f, 1.f, 0.f, body_yaw);
+		gs_matrix_rotaa4f(1.f, 0.f, 0.f, P.lean + body_lean);
 		gs_matrix_translate3f(0.f, -12.f, 0.f);
 	};
 	auto head_in = [&]() {
@@ -2957,7 +3186,12 @@ void draw_scene(Avatar *a)
 	gs_eparam_t *fx_flash_p = a->fx_effect ? gs_effect_get_param_by_name(a->fx_effect, "flash") : nullptr;
 	gs_eparam_t *fx_glint_p = a->fx_effect ? gs_effect_get_param_by_name(a->fx_effect, "glint_amount") : nullptr;
 	gs_eparam_t *fx_time_p = a->fx_effect ? gs_effect_get_param_by_name(a->fx_effect, "glint_time") : nullptr;
-	gs_effect_t *cur_eff = eff;
+	gs_eparam_t *fx_gtex_p = a->fx_effect ? gs_effect_get_param_by_name(a->fx_effect, "glint_tex") : nullptr;
+	gs_eparam_t *fx_ghas_p = a->fx_effect ? gs_effect_get_param_by_name(a->fx_effect, "glint_has") : nullptr;
+	gs_eparam_t *fx_gscale_p = a->fx_effect ? gs_effect_get_param_by_name(a->fx_effect, "glint_scale") : nullptr;
+	gs_eparam_t *fx_gstr_p = a->fx_effect ? gs_effect_get_param_by_name(a->fx_effect, "glint_strength") : nullptr;
+	gs_eparam_t *fx_goff_p = a->fx_effect ? gs_effect_get_param_by_name(a->fx_effect, "glint_off") : nullptr;
+	bool glint_entity = false;	gs_effect_t *cur_eff = eff;
 	gs_eparam_t *cur_tint_p = nullptr;
 	float cur_base[3] = {1.f, 1.f, 1.f};
 
@@ -2985,8 +3219,21 @@ void draw_scene(Avatar *a)
 		vec4_set(&fc, hk, 0.f, 0.f, 0.f);
 		gs_effect_set_vec4(fx_tint_p, &tc);
 		gs_effect_set_vec4(fx_flash_p, &fc);
-		gs_effect_set_float(fx_glint_p, foil ? 0.6f : 0.f);
+		gs_effect_set_float(fx_glint_p, foil ? 1.f : 0.f);
 		gs_effect_set_float(fx_time_p, a->t);
+
+		gs_texture_t *gt = glint_entity ? (a->glint_entity ? a->glint_entity : a->glint_item)
+						: (a->glint_item ? a->glint_item : a->glint_entity);
+		gs_effect_set_texture(fx_gtex_p, gt ? gt : tx);
+		gs_effect_set_float(fx_ghas_p, (foil && gt) ? 1.f : 0.f);
+		gs_effect_set_float(fx_gscale_p, glint_entity ? 0.16f : 8.f);
+		gs_effect_set_float(fx_gstr_p, a->glint_strength);
+		{
+			const double ms = (double)a->t * 1000.0 * (double)a->glint_speed * 8.0;
+			vec2 off;
+			vec2_set(&off, -(float)(std::fmod(ms, 110000.0) / 110000.0), (float)(std::fmod(ms, 30000.0) / 30000.0));
+			gs_effect_set_vec2(fx_goff_p, &off);
+		}
 	};
 
 	auto lit_dir = [&](const matrix4 &m, V3 c, V3 n, bool &back) -> float {
@@ -3133,6 +3380,7 @@ void draw_scene(Avatar *a)
 		if (!tx) return;
 		const TexInfo ati = {(float)a->armor_w[slot], (float)a->armor_h[slot], (float)a->armor_w[slot] / 64.f};
 		cur_ti = &ati;
+		glint_entity = true;
 		bind(tx, a->foil[slot]);
 		const float oi = 1.0f;
 		const float li = 0.8f;
@@ -3183,6 +3431,7 @@ void draw_scene(Avatar *a)
 	};
 
 	auto held_draw = [&]() {
+		glint_entity = false;
 		const float deg = kPi / 180.f;
 		const float kHandX = 0.f;
 		for (int slot = 0; slot < 2; ++slot) {
@@ -3339,6 +3588,30 @@ void draw_scene(Avatar *a)
 		}
 	};
 
+		if (a->shadow_on && a->shadow_tex && a->fx_effect) {
+		const float lift_h = std::max(0.f, P.lift + std::clamp(a->bob.x, -1.5f, 3.f));
+		const float hs = 1.f / (1.f + lift_h * 0.12f);
+		const float sz = a->shadow_size * hs;
+		const float al = std::clamp(a->shadow_strength, 0.f, 1.f) * 0.55f * hs;
+		const float az = a->light_mode != 0 ? a->light_angle * kPi / 180.f : 0.f;
+		vec4 sc, sf;
+		vec4_set(&sc, 0.f, 0.f, 0.f, al);
+		vec4_set(&sf, 0.f, 0.f, 0.f, 0.f);
+		gs_effect_set_texture(fx_img, a->shadow_tex);
+		gs_effect_set_vec4(fx_tint_p, &sc);
+		gs_effect_set_vec4(fx_flash_p, &sf);
+		gs_effect_set_float(fx_glint_p, 0.f);
+		gs_enable_depth_test(false);
+		gs_matrix_push();
+		gs_matrix_translate3f(a->position_x * view_half_width(a) / 100.f + a->sway_x + std::sin(az) * 2.5f * sz,
+				      a->position_y * view_half_height(a) / 100.f - 0.02f, 0.f);
+		gs_matrix_rotaa4f(0.f, 1.f, 0.f, a->yaw_eff * kPi / 180.f);
+		while (gs_effect_loop(a->fx_effect, "Draw")) textured_floor(7.f * sz, 5.f * sz, 0.f);
+		gs_matrix_pop();
+		gs_enable_depth_test(true);
+		bind(a->skin_texture, false);
+	}
+
 	while (gs_effect_loop(cur_eff, "Draw")) parts(0);
 
 	gs_effect_t *solid = obs_get_base_effect(OBS_EFFECT_SOLID);
@@ -3382,7 +3655,7 @@ void draw_scene(Avatar *a)
 		};
 		auto cell = [&](int r, int c, const vec4 &col) { rect((float)c, (float)r, c + 1.f, r + 1.f, col); };
 
-		int pose_now = a->sitting ? 1 : a->pose;
+				int pose_now = a->eff_pose;
 		bool blink = a->blink_left > 0.f;
 		bool dozing = pose_now == 8;
 		bool cl[2] = {blink || dozing, blink || dozing || a->expression == 7};
@@ -3499,18 +3772,116 @@ void draw_scene(Avatar *a)
 			for (auto &p : pc) cell(p.first + sys, p.second + sxs, fcell(p.first, p.second));
 		}
 
-		// Brows only exist in the face map.
-		if (mapOn && a->brow_up) {
+		const int E = a->expression;
+		const float faceTop = std::min(eb[0].r0, eb[1].r0);
+		auto mixc = [](const vec4 &p, const vec4 &q, float k) {
+			vec4 o;
+			vec4_set(&o, p.x + (q.x - p.x) * k, p.y + (q.y - p.y) * k, p.z + (q.z - p.z) * k, 1.f);
+			return o;
+		};
+		auto skin_at = [&](int r, int c) { return fcell(std::clamp(r, 0, 7), std::clamp(c, 0, 7)); };
+
+		if (E == 1) {
+			vec4 pink;
+			vec4_set(&pink, 0.95f, 0.5f, 0.6f, 1.f);
+			for (int s = 0; s < 2; s++) {
+				const int rr = (int)eb[s].r1;
+				if (rr > 7) continue;
+				const int w = std::min(2, (int)(eb[s].c1 - eb[s].c0));
+				const int cs = s == 0 ? (int)eb[s].c0 : (int)eb[s].c1 - w;
+				for (int c = cs; c < cs + w; c++) cell(rr, c, mixc(skin_at(rr, c), pink, 0.55f));
+			}
+		}
+		if (E == 3) {
+			vec4 tl, td;
+			vec4_set(&tl, 185.f / 255.f, 213.f / 255.f, 1.f, 1.f);
+			vec4_set(&td, 77.f / 255.f, 148.f / 255.f, 232.f / 255.f, 1.f);
+			const int nc = 1 + ((int)(t * 3.f) % 3);
+			for (int s = 0; s < 2; s++) {
+				const int col = s == 1 ? (int)eb[s].c1 - 1 : (int)eb[s].c0;
+				const int r0 = (int)eb[s].r1;
+				for (int i = 0; i < nc && r0 + i < 8; i++) cell(r0 + i, col, i == 0 ? tl : td);
+			}
+		}
+		if (E == 6) {
+			vec4 bag, dk;
+			vec4_set(&bag, 0.42f, 0.30f, 0.5f, 1.f);
+			vec4_set(&dk, 0.f, 0.f, 0.f, 1.f);
+			for (int s = 0; s < 2; s++) {
+				const Box &b = eb[s];
+				const int rr = (int)b.r1;
+				if (rr < 8)
+					for (int c = (int)b.c0; c < (int)b.c1; c++) cell(rr, c, mixc(skin_at(rr, c), bag, 0.4f));
+				if (!cl[s]) {
+					const int lid = (int)((b.r1 - b.r0) * 0.5f);
+					for (int r = (int)b.r0; r < (int)b.r0 + lid; r++)
+						for (int c = (int)b.c0; c < (int)b.c1; c++)
+							cell(r, c, mixc(skin_at(std::max(0, (int)b.r0 - 1), c), dk, 0.1f));
+				}
+			}
+		}
+		if (E == 9) {
+			vec4 hc;
+			vec4_set(&hc, 1.f, 0.3f, 0.45f, 1.f);
+			static const char *hp[3] = {"X.X", "XXX", ".X."};
+			for (int s = 0; s < 2; s++) {
+				if (cl[s]) continue;
+				const float ox = std::round((eb[s].c0 + eb[s].c1) * 0.5f) - 1.f;
+				const float oy = std::round((eb[s].r0 + eb[s].r1) * 0.5f) - 1.f;
+				for (int y = 0; y < 3; y++)
+					for (int x = 0; x < 3; x++)
+						if (hp[y][x] == 'X') rect(ox + x, oy + y, ox + x + 1.f, oy + y + 1.f, hc);
+			}
+		}
+		if (E == 2) {
+			vec4 sl, sd;
+			vec4_set(&sl, 185.f / 255.f, 199.f / 255.f, 218.f / 255.f, 1.f);
+			vec4_set(&sd, 77.f / 255.f, 148.f / 255.f, 232.f / 255.f, 1.f);
+			const float col = eb[1].c1;
+			const float rr = faceTop - 6.f + (float)((int)(t * 2.f) % 2);
+			rect(col, rr, col + 1.f, rr + 1.f, sl);
+			rect(col, rr + 1.f, col + 1.f, rr + 2.f, sd);
+			rect(col, rr + 2.f, col + 1.f, rr + 3.f, sd);
+		}
+		if (E == 4) {
+			vec4 red;
+			if ((int)(t * 4.f) % 2) vec4_set(&red, 208.f / 255.f, 32.f / 255.f, 32.f / 255.f, 1.f);
+			else vec4_set(&red, 1.f, 59.f / 255.f, 59.f / 255.f, 1.f);
+			static const char *pat[5] = {"XX.XX", "X...X", ".....", "X...X", "XX.XX"};
+			for (int y = 0; y < 5; y++)
+				for (int x = 0; x < 5; x++)
+					if (pat[y][x] == 'X')
+						rect(eb[1].c1 + x, faceTop - 7.f + y, eb[1].c1 + x + 1.f, faceTop - 6.f + y, red);
+		}
+		if (E == 5) {
+			vec4 gl, gd;
+			vec4_set(&gl, 43.f / 255.f, 27.f / 255.f, 78.f / 255.f, 1.f);
+			vec4_set(&gd, 59.f / 255.f, 42.f / 255.f, 102.f / 255.f, 1.f);
+			rect(-1.f, faceTop - 5.f, 9.f, faceTop - 3.f, gl);
+			const int tt2 = (int)(t * 2.f);
+			const int start = (int)faceTop - 3;
+			for (int c = 0; c < 8; c += 2) {
+				const int len = std::min(1 + ((c * 7 + tt2) % 3), (int)faceTop - start);
+				for (int i = 0; i < len; i++)
+					rect((float)c, (float)(start + i), (float)(c + 1), (float)(start + i + 1), gd);
+			}
+		}
+
+		if (mapOn && (a->brow_up || E == 8 || E == 4)) {
+			const bool up = a->brow_up || E == 8;
+			const int dy = up ? -1 : 1;
 			for (int r = 0; r < 8; r++)
 				for (int c = 0; c < 8; c++)
 					if (m[r][c] == 3 || m[r][c] == 4) cell(r, c, r > 0 ? fcell(r - 1, c) : tone);
-			for (int r = 1; r < 8; r++)
+			for (int r = 0; r < 8; r++)
 				for (int c = 0; c < 8; c++)
-					if (m[r][c] == 3 || m[r][c] == 4) cell(r - 1, c, fcell(r, c));
+					if (m[r][c] == 3 || m[r][c] == 4) {
+						const int rr = r + dy;
+						if (rr >= 0 && rr < 8) cell(rr, c, fcell(r, c));
+					}
 		}
 
-		// Mouth: the map's mouth cells when it has them (and you have not forced the bar),
-		// otherwise the simple bar.
+
 		const bool useCells = mapOn && a->mouth_style != 1 && mouthCells > 0;
 		float mw = a->mouth_w;
 		float mx0 = 4.f - mw / 2.f;
@@ -3526,22 +3897,51 @@ void draw_scene(Avatar *a)
 			top = std::max(0.f, top);
 			bot = std::min(8.f, bot);
 		};
-		if (a->mouth_on) {
+		int vis = a->visemes ? a->vis : 1;
+		if (E == 8 && open < 0.12f) vis = 2;
+		const bool shown = open > 0.1f || E == 8;
+		auto snap = [](float v) { return std::round(v * 2.f) / 2.f; };
+		if (a->mouth_on && shown) {
 			if (useCells) {
-				vec4 tongue; vec4_set(&tongue, 0.7f, 0.25f, 0.3f, 1.f);
-				if (open > 0.12f)
-					for (int r = 0; r < 8; r++) for (int c = 0; c < 8; c++)
-						if (m[r][c] == 5) cell(r, c, mcol);
-				if (open > 0.55f)
-					for (int r = 0; r < 8; r++) for (int c = 0; c < 8; c++)
-						if (m[r][c] == 6) cell(r, c, tongue);
-			} else if (open > 0.1f) {
-				float mh = closed_h + open * (a->mouth_h - closed_h);
+				int mr0 = 99, mr1 = -1, mc0 = 99, mc1 = -1;
+				for (int r = 0; r < 8; r++)
+					for (int c = 0; c < 8; c++)
+						if (m[r][c] == 5 || m[r][c] == 6) {
+							mr0 = std::min(mr0, r); mr1 = std::max(mr1, r);
+							mc0 = std::min(mc0, c); mc1 = std::max(mc1, c);
+						}
+				const float cw = (float)(mc1 - mc0 + 1), ch = (float)(mr1 - mr0 + 1);
+				auto allowed = [&](int r, int c) {
+					if (vis == 2) {
+						const int trim = (int)std::floor(cw * 0.25f);
+						return c >= mc0 + trim && c <= mc1 - trim;
+					}
+					if (vis == 3) return r <= mr0 + (int)std::ceil(ch * 0.5f) - 1;
+					return true;
+				};
+				vec4 tongue;
+				vec4_set(&tongue, 0.7f, 0.25f, 0.3f, 1.f);
+				for (int r = 0; r < 8; r++)
+					for (int c = 0; c < 8; c++)
+						if (m[r][c] == 5 && allowed(r, c)) cell(r, c, mcol);
+				if ((open > 0.55f || E == 8) && vis != 3)
+					for (int r = 0; r < 8; r++)
+						for (int c = 0; c < 8; c++)
+							if (m[r][c] == 6 && allowed(r, c)) cell(r, c, tongue);
+			} else {
+				float mh = closed_h + std::max(open, E == 8 ? 0.6f : 0.f) * (a->mouth_h - closed_h);
+				float bw = mw;
+				if (vis == 1) bw = mw * 0.75f;
+				else if (vis == 2) bw = mw * 0.4f;
+				else if (vis == 3) mh = closed_h + (mh - closed_h) * 0.45f;
+				bw = std::max(1.f, snap(bw));
+				mh = std::max(closed_h, snap(mh));
 				float mt, mb2;
 				mouth_span(mh, mt, mb2);
-				rect(mx0, mt, mx0 + mw, mb2, mcol);
+				rect(4.f - bw * 0.5f, mt, 4.f + bw * 0.5f, mb2, mcol);
 			}
 		}
+
 
 		if (a->guides) {
 			if (mapOn) {
@@ -3568,67 +3968,6 @@ void draw_scene(Avatar *a)
 			}
 		}
 
-		{
-			int E = a->expression;
-			if (E == 1) {
-				vec4 blush; vec4_set(&blush, 240.f / 255.f, 138.f / 255.f, 160.f / 255.f, 1.f);
-				for (int s = 0; s < 2; s++) {
-					if (!eb[s].ok) continue;
-					rect(eb[s].c0, eb[s].r1 - 1.f, eb[s].c0 + 1.f, eb[s].r1, blush);
-					if (eb[s].c0 + 1.f < eb[s].c1)
-						rect(eb[s].c0 + 1.f, eb[s].r1 - 1.f, eb[s].c0 + 2.f, eb[s].r1, blush);
-				}
-			}
-			if (E == 3) {
-				vec4 tl, td;
-				vec4_set(&tl, 185.f / 255.f, 213.f / 255.f, 255.f / 255.f, 1.f);
-				vec4_set(&td, 77.f / 255.f, 148.f / 255.f, 232.f / 255.f, 1.f);
-				for (int s = 0; s < 2; s++) {
-					if (!eb[s].ok) continue;
-					float col = s == 1 ? eb[s].c1 - 1.f : eb[s].c0;
-					int nc = 1 + ((int)(t * 3.f) % 3);
-					rect(col, eb[s].r1, col + 1.f, eb[s].r1 + 1.f, tl);
-					for (int i = 1; i < nc; i++) rect(col, eb[s].r1 + i, col + 1.f, eb[s].r1 + i + 1.f, td);
-				}
-			}
-			if (E == 6) {
-				vec4 tp; vec4_set(&tp, 140.f / 255.f, 106.f / 255.f, 140.f / 255.f, 1.f);
-				for (int s = 0; s < 2; s++)
-					if (eb[s].ok) rect(eb[s].c0, eb[s].r1, eb[s].c1, eb[s].r1 + 1.f, tp);
-			}
-			if (E == 2) {
-				vec4 sl, sd;
-				vec4_set(&sl, 185.f / 255.f, 199.f / 255.f, 218.f / 255.f, 1.f);
-				vec4_set(&sd, 77.f / 255.f, 148.f / 255.f, 232.f / 255.f, 1.f);
-				int rr = -2 + ((int)(t * 2.f) % 2);
-				rect(7.f, (float)rr, 8.f, (float)(rr + 1), sl);
-				rect(7.f, (float)(rr + 1), 8.f, (float)(rr + 2), sd);
-				rect(7.f, (float)(rr + 2), 8.f, (float)(rr + 3), sd);
-			}
-			if (E == 4) {
-				vec4 red;
-				if ((int)(t * 4.f) % 2) vec4_set(&red, 208.f / 255.f, 32.f / 255.f, 32.f / 255.f, 1.f);
-				else vec4_set(&red, 1.f, 59.f / 255.f, 59.f / 255.f, 1.f);
-				static const char *pat[5] = {"XX.XX", "X...X", ".....", "X...X", "XX.XX"};
-				for (int y = 0; y < 5; y++)
-					for (int x = 0; x < 5; x++)
-						if (pat[y][x] == 'X')
-							rect(7.f + x, -3.f + y, 8.f + x, -2.f + y, red);
-			}
-			if (E == 5) {
-				vec4 gl, gd;
-				vec4_set(&gl, 43.f / 255.f, 27.f / 255.f, 78.f / 255.f, 1.f);
-				vec4_set(&gd, 59.f / 255.f, 42.f / 255.f, 102.f / 255.f, 1.f);
-				rect(-1.f, -1.f, 9.f, 0.f, gl);
-				rect(-1.f, 0.f, 9.f, 1.f, gl);
-				int tt2 = (int)(t * 2.f);
-				for (int c = 0; c < 8; c += 2) {
-					int len = 1 + ((c * 7 + tt2) % 3);
-					for (int i = 1; i <= len; i++)
-						rect((float)c, (float)i, (float)(c + 1), (float)(i + 1), gd);
-				}
-			}
-		}
 
 		gs_matrix_pop();
 		gs_matrix_pop();
@@ -3707,10 +4046,11 @@ void draw_scene(Avatar *a)
 			if (modern) {
 				parts(1);
 			} else {
-				// Legacy 64x32 skins only contain the hat/ head overlay.
 				root_in();
+				upper_in();
 				head_in();
 				box(32, 0, 8, 8, 8, 0, 4, 0, 0.5f, false, true, 0, -1, true);
+				gs_matrix_pop();
 				gs_matrix_pop();
 				gs_matrix_pop();
 			}
@@ -3768,6 +4108,9 @@ obs_source_info g_info;
 } // namespace
 
 #include <QCheckBox>
+#include <QSlider>
+#include <QStackedWidget>
+#include <QSignalBlocker>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QScrollArea>
@@ -3891,6 +4234,9 @@ public:
 	}
 	~SkinAvatarDock() override = default;
 
+	QSize sizeHint() const override { return QSize(240, 520); }
+	QSize minimumSizeHint() const override { return QSize(170, 160); }
+
 private slots:
 	void RefreshSourceList()
 	{
@@ -3923,20 +4269,29 @@ private slots:
 	void OnEyeColorClicked()   { PickColour(m_eyeColor,   "eye_color"); }
 	void OnBlinkColorClicked() { PickColour(m_blinkColor, "blink_color"); }
 	void OnMouthColorClicked() { PickColour(m_mouthColor, "mouth_color"); }
-	void OnPoseChanged(int i)  { if (!m_loading) ApplyInt("pose", i); }
-	void OnExpressionChanged(int i) { if (!m_loading) ApplyInt("expression", i); }
-	void OnFxChanged(int i)    { if (!m_loading) ApplyInt("fx_type", i); }
 
 private:
+	enum BindKind { BindBool, BindCombo, BindSlider, BindIntSlider };
+	struct Binding {
+		QString key;
+		BindKind kind;
+		QWidget *w;
+		double scale;
+		QLabel *label;
+		QString text;
+		int decimals;
+	};
+
 	QString       m_currentSource;
 	QComboBox    *m_sourceCombo   = nullptr;
+	QComboBox    *m_pageCombo     = nullptr;
+	QStackedWidget *m_stack       = nullptr;
 	QPushButton  *m_refreshButton = nullptr;
 	FaceGridWidget *m_grid        = nullptr;
 	QPushButton  *m_partBtn[8]    = {};
 	QPushButton  *m_eraserBtn     = nullptr;
 	QLabel       *m_help          = nullptr;
 	QCheckBox    *m_useMap        = nullptr;
-	QCheckBox    *m_guides        = nullptr;
 	QCheckBox    *m_mirror        = nullptr;
 	QStringList   m_lines;
 	int           m_part          = 1;
@@ -3946,10 +4301,8 @@ private:
 	QColor        m_eyeColor   = QColor(0x18, 0x18, 0x18);
 	QColor        m_blinkColor = QColor(0x18, 0x18, 0x18);
 	QColor        m_mouthColor = QColor(0x10, 0x10, 0x28);
-	QComboBox    *m_poseCombo = nullptr;
-	QComboBox    *m_exprCombo = nullptr;
-	QComboBox    *m_fxCombo   = nullptr;
 	bool          m_loading   = false;
+	std::vector<Binding> m_binds;
 
 	static QString DefaultFaceMap()
 	{
@@ -3973,6 +4326,82 @@ private:
 		return 0xFF000000u | (uint32_t(c.red())) | (uint32_t(c.green()) << 8) | (uint32_t(c.blue()) << 16);
 	}
 
+	QCheckBox *AddCheck(QVBoxLayout *l, const QString &text, const char *key, const QString &tip = QString())
+	{
+		auto *cb = new QCheckBox(text, this);
+		if (!tip.isEmpty()) cb->setToolTip(tip);
+		l->addWidget(cb);
+		m_binds.push_back({QString::fromLatin1(key), BindBool, cb, 1.0, nullptr, QString(), 0});
+		const QByteArray k = key;
+		connect(cb, &QCheckBox::toggled, this, [this, k](bool on) { if (!m_loading) ApplyBool(k.constData(), on); });
+		return cb;
+	}
+
+	QComboBox *AddCombo(QVBoxLayout *l, const QString &label, const char *key, const QStringList &items)
+	{
+		l->addWidget(new QLabel(label, this));
+		auto *cb = new QComboBox(this);
+		cb->addItems(items);
+		cb->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+		cb->setMinimumContentsLength(6);
+		l->addWidget(cb);
+		m_binds.push_back({QString::fromLatin1(key), BindCombo, cb, 1.0, nullptr, QString(), 0});
+		const QByteArray k = key;
+		connect(cb, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+			[this, k](int i) { if (!m_loading) ApplyInt(k.constData(), i); });
+		return cb;
+	}
+
+	QSlider *AddSlider(QVBoxLayout *l, const QString &label, const char *key, double lo, double hi, double step,
+			   int decimals = 2, bool isInt = false)
+	{
+		auto *lab = new QLabel(label, this);
+		auto *sl = new QSlider(Qt::Horizontal, this);
+		const double scale = isInt ? 1.0 : 1.0 / step;
+		sl->setRange((int)std::lround(lo * scale), (int)std::lround(hi * scale));
+		l->addWidget(lab);
+		l->addWidget(sl);
+		const QByteArray k = key;
+		m_binds.push_back({QString::fromLatin1(key), isInt ? BindIntSlider : BindSlider, sl, scale, lab, label,
+				   isInt ? 0 : decimals});
+		connect(sl, &QSlider::valueChanged, this, [this, lab, label, scale, decimals, isInt, k](int v) {
+			const double val = (double)v / scale;
+			lab->setText(QStringLiteral("%1: %2").arg(label).arg(val, 0, 'f', isInt ? 0 : decimals));
+			if (m_loading) return;
+			if (isInt) ApplyInt(k.constData(), v);
+			else ApplyDouble(k.constData(), val);
+		});
+		return sl;
+	}
+
+	void LoadBindings(obs_data_t *s)
+	{
+		for (const Binding &b : m_binds) {
+			const QByteArray k = b.key.toUtf8();
+			QSignalBlocker blk(b.w);
+			switch (b.kind) {
+			case BindBool:
+				static_cast<QCheckBox *>(b.w)->setChecked(obs_data_get_bool(s, k.constData()));
+				break;
+			case BindCombo:
+				static_cast<QComboBox *>(b.w)->setCurrentIndex((int)obs_data_get_int(s, k.constData()));
+				break;
+			case BindSlider: {
+				const double v = obs_data_get_double(s, k.constData());
+				static_cast<QSlider *>(b.w)->setValue((int)std::lround(v * b.scale));
+				b.label->setText(QStringLiteral("%1: %2").arg(b.text).arg(v, 0, 'f', b.decimals));
+				break;
+			}
+			case BindIntSlider: {
+				const int v = (int)obs_data_get_int(s, k.constData());
+				static_cast<QSlider *>(b.w)->setValue(v);
+				b.label->setText(QStringLiteral("%1: %2").arg(b.text).arg(v));
+				break;
+			}
+			}
+		}
+	}
+
 	void BuildUi()
 	{
 		auto *outer = new QVBoxLayout(this);
@@ -3980,20 +4409,22 @@ private:
 		auto *scroll = new QScrollArea(this);
 		scroll->setWidgetResizable(true);
 		scroll->setFrameShape(QFrame::NoFrame);
+		scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
 		auto *content = new QWidget(scroll);
 		scroll->setWidget(content);
 		outer->addWidget(scroll);
 		auto *root = new QVBoxLayout(content);
-		root->setContentsMargins(8, 8, 8, 8);
-		root->setSpacing(8);
+		root->setContentsMargins(6, 6, 6, 6);
+		root->setSpacing(6);
 
 		auto *srcRow = new QHBoxLayout();
-		srcRow->addWidget(new QLabel(tr("Avatar Source:"), this));
 		m_sourceCombo = new QComboBox(this);
+		m_sourceCombo->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+		m_sourceCombo->setMinimumContentsLength(6);
 		m_sourceCombo->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
-		srcRow->addWidget(m_sourceCombo);
+		srcRow->addWidget(m_sourceCombo, 1);
 		m_refreshButton = new QPushButton(tr("\u27F3"), this);
-		m_refreshButton->setFixedWidth(28);
+		m_refreshButton->setFixedWidth(26);
 		m_refreshButton->setToolTip(tr("Refresh the source list and reload the skin preview"));
 		srcRow->addWidget(m_refreshButton);
 		root->addLayout(srcRow);
@@ -4001,22 +4432,38 @@ private:
 			this, &SkinAvatarDock::OnSourceChanged);
 		connect(m_refreshButton, &QPushButton::clicked, this, &SkinAvatarDock::RefreshSourceList);
 
-		auto *faceGroup  = new QGroupBox(tr("Face editor"), this);
-		auto *faceLayout = new QVBoxLayout(faceGroup);
+		m_pageCombo = new QComboBox(this);
+		m_pageCombo->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+		m_pageCombo->setMinimumContentsLength(6);
+		m_stack = new QStackedWidget(this);
+		root->addWidget(m_pageCombo);
+		root->addWidget(m_stack);
 
-		m_useMap = new QCheckBox(tr("Use this face map (simple eyes and mouth fill in anything it leaves empty)"), this);
-		faceLayout->addWidget(m_useMap);
+		auto page = [&](const QString &name) -> QVBoxLayout * {
+			auto *w = new QWidget(m_stack);
+			auto *lay = new QVBoxLayout(w);
+			lay->setContentsMargins(0, 0, 0, 0);
+			lay->setSpacing(3);
+			m_stack->addWidget(w);
+			m_pageCombo->addItem(name);
+			return lay;
+		};
+
+		auto *fl = page(tr("Face"));
+		m_useMap = new QCheckBox(tr("Use face map"), this);
+		m_useMap->setToolTip(tr("Simple eyes and mouth fill in anything the map leaves empty"));
+		fl->addWidget(m_useMap);
 		connect(m_useMap, &QCheckBox::toggled, this, [this](bool on) {
 			if (!m_loading) ApplyInt("face_mode", on ? 1 : 0);
 		});
-
-		faceLayout->addWidget(new QLabel(tr("1. Pick a part"), this));
+		static const char *const shortNames[8] = {"R eye", "L eye", "R brow", "L brow", "Mouth", "Wide", "R pupil", "L pupil"};
 		auto *partGrid = new QGridLayout();
-		partGrid->setSpacing(4);
+		partGrid->setSpacing(3);
 		for (int i = 0; i < 8; ++i) {
-			auto *btn = new QPushButton(QStringLiteral("%1   %2").arg(i + 1).arg(tr(kPartNames[i])), this);
+			auto *btn = new QPushButton(QStringLiteral("%1 %2").arg(i + 1).arg(tr(shortNames[i])), this);
 			btn->setCheckable(true);
 			btn->setCursor(Qt::PointingHandCursor);
+			btn->setToolTip(tr(kPartHelp[i]));
 			partGrid->addWidget(btn, i / 2, i % 2);
 			m_partBtn[i] = btn;
 			connect(btn, &QPushButton::clicked, this, [this, i]() { SetPart(i + 1); });
@@ -4025,77 +4472,132 @@ private:
 		m_eraserBtn->setCheckable(true);
 		partGrid->addWidget(m_eraserBtn, 4, 0, 1, 2);
 		connect(m_eraserBtn, &QPushButton::clicked, this, [this]() { SetPart(0); });
-		faceLayout->addLayout(partGrid);
+		fl->addLayout(partGrid);
 
 		m_help = new QLabel(this);
 		m_help->setWordWrap(true);
-		m_help->setStyleSheet(QStringLiteral("color:#9aa; font-size:11px;"));
-		faceLayout->addWidget(m_help);
+		m_help->setStyleSheet(QStringLiteral("color:#9aa; font-size:10px;"));
+		fl->addWidget(m_help);
 
-		faceLayout->addWidget(new QLabel(tr("2. Click or drag on the face to paint (right-click erases)"), this));
 		m_grid = new FaceGridWidget(this);
 		m_grid->onPaint = [this](int r, int c, bool erase) { PaintCell(r, c, erase); };
-		faceLayout->addWidget(m_grid, 0, Qt::AlignHCenter);
+		fl->addWidget(m_grid, 0, Qt::AlignHCenter);
+		auto *hint = new QLabel(tr("Drag to paint, right-click erases"), this);
+		hint->setStyleSheet(QStringLiteral("color:#9aa; font-size:10px;"));
+		hint->setWordWrap(true);
+		fl->addWidget(hint);
 
-		m_mirror = new QCheckBox(tr("Mirror to the other side of the face"), this);
+		m_mirror = new QCheckBox(tr("Mirror to other side"), this);
 		m_mirror->setChecked(true);
-		faceLayout->addWidget(m_mirror);
-		m_guides = new QCheckBox(tr("Show the map on the avatar in OBS"), this);
-		faceLayout->addWidget(m_guides);
-		connect(m_guides, &QCheckBox::toggled, this, [this](bool on) {
-			if (!m_loading) ApplyBool("guides", on);
-		});
+		fl->addWidget(m_mirror);
+		AddCheck(fl, tr("Show map on avatar"), "guides");
 
 		auto *toolRow = new QHBoxLayout();
-		auto *clearBtn = new QPushButton(tr("Clear all"), this);
-		auto *resetBtn = new QPushButton(tr("Reset to default"), this);
+		auto *clearBtn = new QPushButton(tr("Clear"), this);
+		auto *resetBtn = new QPushButton(tr("Reset"), this);
 		toolRow->addWidget(clearBtn);
 		toolRow->addWidget(resetBtn);
-		faceLayout->addLayout(toolRow);
+		fl->addLayout(toolRow);
 		connect(clearBtn, &QPushButton::clicked, this, &SkinAvatarDock::OnClearFace);
 		connect(resetBtn, &QPushButton::clicked, this, &SkinAvatarDock::OnResetFace);
-		root->addWidget(faceGroup);
 
-		auto *colGroup  = new QGroupBox(tr("Colors"), this);
-		auto *colLayout = new QHBoxLayout(colGroup);
-		m_eyeColorBtn   = new QPushButton(tr("Eye"), this);
+		AddCombo(fl, tr("Eye style"), "eye_type",
+			 {tr("Skin default"), tr("Dots"), tr("Wide"), tr("Happy"), tr("Sleepy"), tr("X"), tr("Line")});
+		AddSlider(fl, tr("Eye row"), "eye_row", 2, 6, 1, 0, true);
+		AddSlider(fl, tr("Eye inset"), "eye_inset", 0, 3, 1, 0, true);
+		AddSlider(fl, tr("Eye width"), "eye_w", 1, 3, 1, 0, true);
+		AddSlider(fl, tr("Eye height"), "eye_h", 1, 3, 1, 0, true);
+
+		auto *colRow = new QHBoxLayout();
+		m_eyeColorBtn = new QPushButton(tr("Eye"), this);
 		m_blinkColorBtn = new QPushButton(tr("Blink"), this);
 		m_mouthColorBtn = new QPushButton(tr("Mouth"), this);
-		colLayout->addWidget(m_eyeColorBtn);
-		colLayout->addWidget(m_blinkColorBtn);
-		colLayout->addWidget(m_mouthColorBtn);
-		root->addWidget(colGroup);
+		colRow->addWidget(m_eyeColorBtn);
+		colRow->addWidget(m_blinkColorBtn);
+		colRow->addWidget(m_mouthColorBtn);
+		fl->addLayout(colRow);
 		connect(m_eyeColorBtn,   &QPushButton::clicked, this, &SkinAvatarDock::OnEyeColorClicked);
 		connect(m_blinkColorBtn, &QPushButton::clicked, this, &SkinAvatarDock::OnBlinkColorClicked);
 		connect(m_mouthColorBtn, &QPushButton::clicked, this, &SkinAvatarDock::OnMouthColorClicked);
 
-		auto *presetGroup = new QGroupBox(tr("Presets"), this);
-		auto *presetGrid  = new QGridLayout(presetGroup);
-		presetGrid->setColumnStretch(1, 1);
-		presetGrid->addWidget(new QLabel(tr("Pose:"), this), 0, 0);
-		m_poseCombo = new QComboBox(this);
-		m_poseCombo->addItems({tr("Standing"), tr("Sitting"), tr("Wave"), tr("Cheer"), tr("Shrug"),
-				       tr("Hands on hips"), tr("Arms crossed"), tr("Thinking"), tr("Dozing"),
-				       tr("Lean forward"), tr("Hop"), tr("Float"), tr("Walk"), tr("Run")});
-		presetGrid->addWidget(m_poseCombo, 0, 1);
-		presetGrid->addWidget(new QLabel(tr("Expression:"), this), 1, 0);
-		m_exprCombo = new QComboBox(this);
-		m_exprCombo->addItems({tr("None"), tr("Blush"), tr("Sweat drop"), tr("Tears"),
-				       tr("Anger mark"), tr("Gloom"), tr("Tired"), tr("Wink")});
-		presetGrid->addWidget(m_exprCombo, 1, 1);
-		presetGrid->addWidget(new QLabel(tr("Particles:"), this), 2, 0);
-		m_fxCombo = new QComboBox(this);
-		m_fxCombo->addItems({tr("None"), tr("Rain"), tr("Snow"), tr("Sakura petals"),
-				     tr("Autumn leaves"), tr("Embers"), tr("Fireflies"), tr("Bubbles"),
-				     tr("Confetti"), tr("Hearts"), tr("Sparkles"), tr("Enchanting glyphs")});
-		presetGrid->addWidget(m_fxCombo, 2, 1);
-		root->addWidget(presetGroup);
-		connect(m_poseCombo, QOverload<int>::of(&QComboBox::currentIndexChanged),
-			this, &SkinAvatarDock::OnPoseChanged);
-		connect(m_exprCombo, QOverload<int>::of(&QComboBox::currentIndexChanged),
-			this, &SkinAvatarDock::OnExpressionChanged);
-		connect(m_fxCombo,   QOverload<int>::of(&QComboBox::currentIndexChanged),
-			this, &SkinAvatarDock::OnFxChanged);
+		auto *xl = page(tr("Expression and mouth"));
+		AddCombo(xl, tr("Expression"), "expression",
+			 {tr("None"), tr("Blush"), tr("Sweat drop"), tr("Tears"), tr("Anger mark"), tr("Gloom"),
+			  tr("Tired"), tr("Wink"), tr("Surprised"), tr("Hearts")});
+		AddCheck(xl, tr("Open mouth when talking"), "mouth_on");
+		AddCheck(xl, tr("Block mouth shapes (ah/oh/ee)"), "mouth_visemes");
+		AddCombo(xl, tr("Mouth style"), "mouth_style", {tr("Automatic"), tr("Bar"), tr("Face map")});
+		AddSlider(xl, tr("Bar width"), "mouth_w", 1.0, 6.0, 0.5, 1);
+		AddSlider(xl, tr("Bar row"), "mouth_row", 4, 7, 1, 0, true);
+		AddSlider(xl, tr("Bar max height"), "mouth_h", 1.0, 3.0, 0.25);
+		AddCheck(xl, tr("Auto blink"), "blink_on");
+		AddSlider(xl, tr("Blink min (s)"), "blink_min", 0.5, 10.0, 0.1, 1);
+		AddSlider(xl, tr("Blink max (s)"), "blink_max", 1.0, 15.0, 0.1, 1);
+		AddSlider(xl, tr("Blink length (ms)"), "blink_ms", 40.0, 500.0, 5.0, 0);
+		AddSlider(xl, tr("Double blink (%)"), "double_chance", 0.0, 100.0, 1.0, 0);
+
+		auto *ml = page(tr("Motion"));
+		AddCombo(ml, tr("Pose"), "pose",
+			 {tr("Standing"), tr("Sitting"), tr("Wave"), tr("Cheer"), tr("Shrug"), tr("Hands on hips"),
+			  tr("Arms crossed"), tr("Thinking"), tr("Dozing"), tr("Lean forward"), tr("Hop"), tr("Float"),
+			  tr("Walk"), tr("Run"), tr("Stretch")});
+		AddCheck(ml, tr("Sitting (overrides pose)"), "sitting");
+		AddCheck(ml, tr("Idle behaviors when quiet"), "idle_on");
+		AddSlider(ml, tr("Quiet time before idle (s)"), "idle_delay", 2.0, 60.0, 0.5, 1);
+		AddSlider(ml, tr("Head sway"), "sway", 0.0, 3.0, 0.05);
+		AddSlider(ml, tr("Talk reaction"), "bounce", 0.0, 3.0, 0.05);
+		AddSlider(ml, tr("Squash and stretch"), "squash", 0.0, 2.0, 0.05);
+		AddCheck(ml, tr("Head follows cursor"), "cursor_follow");
+		AddCombo(ml, tr("Screen to follow"), "cursor_mode", {tr("Monitor under cursor"), tr("All monitors"), tr("Primary only")});
+		AddSlider(ml, tr("Turn strength"), "cursor_strength", 0.1, 2.0, 0.05);
+		AddSlider(ml, tr("Torso follows head"), "body_follow", 0.0, 1.0, 0.05);
+		AddCheck(ml, tr("Pupils follow cursor"), "cursor_eyes");
+		AddCheck(ml, tr("Mirror left/right"), "cursor_invert");
+
+		auto *vl = page(tr("View and skin"));
+		AddCombo(vl, tr("View"), "view_preset", {tr("Custom"), tr("Front"), tr("Three-quarter"), tr("Side"), tr("Back")});
+		AddSlider(vl, tr("Turn"), "cam_yaw", -90.0, 90.0, 1.0, 0);
+		AddSlider(vl, tr("Tilt"), "cam_pitch", -30.0, 60.0, 1.0, 0);
+		AddSlider(vl, tr("Zoom"), "cam_zoom", 0.3, 4.0, 0.05);
+		AddSlider(vl, tr("Position X"), "position_x", -100.0, 100.0, 1.0, 0);
+		AddSlider(vl, tr("Position Y"), "position_y", -100.0, 100.0, 1.0, 0);
+		AddCombo(vl, tr("Arm width"), "arm_mode", {tr("Auto-detect"), tr("Wide (Steve)"), tr("Slim (Alex)")});
+		AddCheck(vl, tr("Outer skin layer"), "show_outer_layer");
+		AddCheck(vl, tr("3D skin layers"), "skin_layers");
+		AddSlider(vl, tr("3D pixel depth"), "layer_depth", 0.05, 0.8, 0.01);
+		AddCheck(vl, tr("Cape"), "cape_enabled");
+		AddSlider(vl, tr("Cape movement"), "cape_strength", 0.0, 2.5, 0.05);
+
+		auto *ll = page(tr("Light, shadow, glint"));
+		AddCombo(ll, tr("Lighting"), "light_mode", {tr("Off"), tr("Minecraft (soft)"), tr("Dramatic")});
+		AddSlider(ll, tr("Strength"), "light_strength", 0.0, 1.0, 0.05);
+		AddSlider(ll, tr("Light direction"), "light_angle", -90.0, 90.0, 1.0, 0);
+		AddCheck(ll, tr("Ground shadow"), "shadow_on");
+		AddSlider(ll, tr("Shadow strength"), "shadow_strength", 0.0, 1.0, 0.05);
+		AddSlider(ll, tr("Shadow size"), "shadow_size", 0.5, 2.0, 0.05);
+		AddSlider(ll, tr("Glint strength"), "glint_strength", 0.0, 1.0, 0.05);
+		AddSlider(ll, tr("Glint speed"), "glint_speed", 0.0, 1.0, 0.05);
+
+		auto *el = page(tr("Particles"));
+		AddCombo(el, tr("Effect"), "fx_type",
+			 {tr("None"), tr("Rain"), tr("Snow"), tr("Sakura petals"), tr("Autumn leaves"), tr("Embers"),
+			  tr("Fireflies"), tr("Bubbles"), tr("Confetti"), tr("Hearts"), tr("Sparkles"), tr("Enchanting glyphs")});
+		AddSlider(el, tr("Amount"), "fx_density", 0.1, 2.5, 0.05);
+		AddSlider(el, tr("Speed"), "fx_speed", 0.2, 3.0, 0.05);
+		AddSlider(el, tr("Size"), "fx_size", 0.4, 3.0, 0.05);
+		AddSlider(el, tr("Wind"), "fx_wind", -2.0, 2.0, 0.05);
+
+		auto fit = [this](int idx) {
+			for (int i = 0; i < m_stack->count(); ++i) {
+				const QSizePolicy::Policy pol = i == idx ? QSizePolicy::Preferred : QSizePolicy::Ignored;
+				m_stack->widget(i)->setSizePolicy(pol, pol);
+			}
+			m_stack->setCurrentIndex(idx);
+			m_stack->adjustSize();
+			m_stack->updateGeometry();
+		};
+		connect(m_pageCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), this, fit);
+		fit(0);
 
 		root->addStretch();
 		m_lines = NormaliseMap(DefaultFaceMap());
@@ -4113,9 +4615,9 @@ private:
 			QString fg = col.lightness() > 128 ? QStringLiteral("#000") : QStringLiteral("#fff");
 			m_partBtn[i]->setChecked(on);
 			m_partBtn[i]->setStyleSheet(on
-				? QStringLiteral("QPushButton { background:%1; color:%2; border:3px solid #ffffff; padding:4px; font-weight:bold; }")
+				? QStringLiteral("QPushButton { background:%1; color:%2; border:2px solid #ffffff; padding:2px; font-weight:bold; }")
 					.arg(col.name(), fg)
-				: QStringLiteral("QPushButton { background:%1; color:#ffffff; border:1px solid %2; padding:4px; }")
+				: QStringLiteral("QPushButton { background:%1; color:#ffffff; border:1px solid %2; padding:2px; }")
 					.arg(col.darker(210).name(), col.name()));
 		}
 		m_eraserBtn->setChecked(part == 0);
@@ -4153,7 +4655,8 @@ private:
 		m_mouthColor = QColor(0x10, 0x10, 0x28);
 		QString map = DefaultFaceMap();
 		QString skinPath;
-		bool useMap = false, guides = false;
+		bool useMap = false;
+		m_loading = true;
 		if (!m_currentSource.isEmpty()) {
 			obs_source_t *src = obs_get_source_by_name(m_currentSource.toUtf8().constData());
 			if (src) {
@@ -4170,20 +4673,13 @@ private:
 					const char *sp = obs_data_get_string(s, "skin_path");
 					if (sp) skinPath = QString::fromUtf8(sp);
 					useMap = obs_data_get_int(s, "face_mode") == 1;
-					guides = obs_data_get_bool(s, "guides");
-					m_loading = true;
-					m_poseCombo->setCurrentIndex((int)obs_data_get_int(s, "pose"));
-					m_exprCombo->setCurrentIndex((int)obs_data_get_int(s, "expression"));
-					m_fxCombo->setCurrentIndex((int)obs_data_get_int(s, "fx_type"));
-					m_loading = false;
+					LoadBindings(s);
 					obs_data_release(s);
 				}
 				obs_source_release(src);
 			}
 		}
-		m_loading = true;
 		m_useMap->setChecked(useMap);
-		m_guides->setChecked(guides);
 		m_loading = false;
 
 		m_lines = NormaliseMap(map);
@@ -4219,6 +4715,16 @@ private:
 		if (!src) return;
 		obs_data_t *s = obs_source_get_settings(src);
 		if (s) { obs_data_set_bool(s, key, value); obs_source_update(src, s); obs_data_release(s); }
+		obs_source_release(src);
+	}
+
+	void ApplyDouble(const char *key, double value)
+	{
+		if (m_currentSource.isEmpty() || m_loading) return;
+		obs_source_t *src = obs_get_source_by_name(m_currentSource.toUtf8().constData());
+		if (!src) return;
+		obs_data_t *s = obs_source_get_settings(src);
+		if (s) { obs_data_set_double(s, key, value); obs_source_update(src, s); obs_data_release(s); }
 		obs_source_release(src);
 	}
 
@@ -4604,7 +5110,7 @@ static bool zip_extract_textures(const QByteArray &zip, const QString &out_dir, 
 		"entity/chest/", "entity/skeleton/", "entity/wither_skeleton/",
 		"entity/zombie/", "entity/creeper/", "entity/piglin/",
 		"entity/enderdragon/", "entity/trident", "entity/bed/",
-		"models/armor/", "particle/"
+		"models/armor/", "particle/", "misc/enchanted_glint"
 	};
 	count = 0;
 	const uchar *d = reinterpret_cast<const uchar *>(zip.constData());
@@ -4726,7 +5232,7 @@ static AssetResult assets_prepare(const QString &want)
 	if (ver.isEmpty()) {
 		const QStringList cached = QDir(base).entryList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Time);
 		for (const QString &c : cached) {
-			if (QFile::exists(base + QLatin1Char('/') + c + QStringLiteral("/.done5"))) {
+			if (QFile::exists(base + QLatin1Char('/') + c + QStringLiteral("/.done6"))) {
 				ver = c;
 				break;
 			}
@@ -4738,7 +5244,7 @@ static AssetResult assets_prepare(const QString &want)
 	}
 
 	const QString dest = base + QLatin1Char('/') + ver;
-	if (QFile::exists(dest + QStringLiteral("/.done5"))) {
+	if (QFile::exists(dest + QStringLiteral("/.done6"))) {
 		r.ok = true;
 		r.root = dest;
 		r.version = ver;
@@ -4793,7 +5299,7 @@ static AssetResult assets_prepare(const QString &want)
 		r.error = QStringLiteral("no textures were found in the client file");
 		return r;
 	}
-	QFile done(dest + QStringLiteral("/.done5"));
+	QFile done(dest + QStringLiteral("/.done6"));
 	if (done.open(QIODevice::WriteOnly)) {
 		done.write(QByteArray::number(count));
 		done.close();
