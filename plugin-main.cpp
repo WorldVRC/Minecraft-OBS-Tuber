@@ -2,6 +2,7 @@
 #include <obs-frontend-api.h>
 #include <graphics/graphics.h>
 #include <graphics/image-file.h>
+#include <graphics/vec2.h>
 #include <graphics/vec3.h>
 #include <graphics/vec4.h>
 #include <graphics/matrix4.h>
@@ -237,7 +238,7 @@ const char *kDefaultMap = "........\n"
 			  "...66...";
 
 // Particle shader: samples the sprite, multiplies by a tint colour and alpha.
-// (OBS's built-in default effect cannot tint, which is why leaves and confetti looked grey.)
+// The same shader draws the avatar, the shadow and the enchant glint.
 const char *kTintEffect = R"(
 uniform float4x4 ViewProj;
 uniform texture2d image;
@@ -279,6 +280,7 @@ VertInOut VSTint(VertInOut vert_in)
 float4 PSTint(VertInOut vert_in) : TARGET
 {
 	float4 c = image.Sample(def_sampler, vert_in.uv);
+
 	clip(c.a - 0.01);
 
 	float3 rgb = c.rgb * tint.rgb + flash.rgb;
@@ -412,11 +414,17 @@ struct Avatar {
 
 	std::atomic<float> rms{0.f};
 	std::atomic<uint64_t> rms_time{0};
+
 	std::atomic<float> zcr{1500.f};
 	float zcr_s = 1500.f;
 	int vis = 0;
 	float vis_hold = 0.f;
 	bool visemes = true;
+	float vis_low = 1000.f;
+	float vis_high = 2600.f;
+	float vis_sib = 4200.f;
+	float vis_soft = 0.4f;
+	float vis_hold_ms = 70.f;
 
 	gs_texture_t *shadow_tex = nullptr;
 	gs_texture_t *glint_item = nullptr;
@@ -440,6 +448,7 @@ struct Avatar {
 	float idle_left = 0.f;
 	int idle_pose = -1;
 	int eff_pose = 0;
+
 	float open = 0.f;
 	float prev_open = 0.f;
 	float talk = 0.f;
@@ -2448,6 +2457,7 @@ void sa_update(void *data, obs_data_t *s)
 	a->fx_speed = (float)obs_data_get_double(s, "fx_speed");
 	a->fx_size = (float)obs_data_get_double(s, "fx_size");
 	a->fx_wind = (float)obs_data_get_double(s, "fx_wind");
+
 	a->shadow_on = obs_data_get_bool(s, "shadow_on");
 	a->shadow_strength = (float)obs_data_get_double(s, "shadow_strength");
 	a->shadow_size = (float)obs_data_get_double(s, "shadow_size");
@@ -2456,6 +2466,11 @@ void sa_update(void *data, obs_data_t *s)
 	a->idle_on = obs_data_get_bool(s, "idle_on");
 	a->idle_delay = (float)obs_data_get_double(s, "idle_delay");
 	a->visemes = obs_data_get_bool(s, "mouth_visemes");
+	a->vis_low = (float)obs_data_get_double(s, "vis_low_hz");
+	a->vis_high = (float)obs_data_get_double(s, "vis_high_hz");
+	a->vis_sib = (float)obs_data_get_double(s, "vis_sib_hz");
+	a->vis_soft = (float)obs_data_get_double(s, "vis_soft");
+	a->vis_hold_ms = (float)obs_data_get_double(s, "vis_hold_ms");
 	a->glint_strength = (float)obs_data_get_double(s, "glint_strength");
 	a->glint_speed = (float)obs_data_get_double(s, "glint_speed");
 
@@ -2586,6 +2601,7 @@ void sa_defaults(obs_data_t *s)
 	obs_data_set_default_string(s, "mc_username", "");
 	obs_data_set_default_int(s, "mc_refresh_sec", 15);
 	obs_data_set_default_bool(s, "mc_cape", true);
+
 	obs_data_set_default_bool(s, "shadow_on", true);
 	obs_data_set_default_double(s, "shadow_strength", 0.6);
 	obs_data_set_default_double(s, "shadow_size", 1.0);
@@ -2594,6 +2610,11 @@ void sa_defaults(obs_data_t *s)
 	obs_data_set_default_bool(s, "idle_on", true);
 	obs_data_set_default_double(s, "idle_delay", 8.0);
 	obs_data_set_default_bool(s, "mouth_visemes", true);
+	obs_data_set_default_double(s, "vis_low_hz", 1000.0);
+	obs_data_set_default_double(s, "vis_high_hz", 2600.0);
+	obs_data_set_default_double(s, "vis_sib_hz", 4200.0);
+	obs_data_set_default_double(s, "vis_soft", 0.4);
+	obs_data_set_default_double(s, "vis_hold_ms", 70.0);
 	obs_data_set_default_double(s, "glint_strength", 0.75);
 	obs_data_set_default_double(s, "glint_speed", 0.5);
 }
@@ -2682,6 +2703,7 @@ obs_properties_t *sa_props(void *)
 	obs_property_list_add_int(cm, "All monitors as one big screen", 1);
 	obs_property_list_add_int(cm, "Primary monitor only", 2);
 	obs_properties_add_float_slider(cur, "cursor_strength", "How far the head turns", 0.1, 2.0, 0.05);
+	obs_properties_add_float_slider(cur, "body_follow", "Torso follows the look direction", 0.0, 1.0, 0.05);
 	obs_properties_add_bool(cur, "cursor_eyes", "Pupils look at the cursor too (face map)");
 	obs_properties_add_bool(cur, "cursor_invert", "Mirror left and right");
 	obs_properties_add_group(p, "cursor_group", "Cursor follow", OBS_GROUP_NORMAL, cur);
@@ -2697,7 +2719,7 @@ obs_properties_t *sa_props(void *)
 	obs_properties_add_group(p, "layers_group", "3D Skin Layers and Cape", OBS_GROUP_NORMAL, layers);
 	obs_properties_t *pg = obs_properties_create();
 	obs_property_t *po = obs_properties_add_list(pg, "pose", "Pose", OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_INT);
-		const char *pnames[kPoseCount] = {"Standing", "Sitting", "Wave", "Cheer", "Shrug", "Hands on hips",
+	const char *pnames[kPoseCount] = {"Standing", "Sitting", "Wave", "Cheer", "Shrug", "Hands on hips",
 					  "Arms crossed", "Thinking", "Dozing", "Lean forward", "Hop", "Float",
 					  "Walk", "Run", "Stretch"};
 	for (int i = 0; i < kPoseCount; i++) obs_property_list_add_int(po, pnames[i], i);
@@ -2738,6 +2760,12 @@ obs_properties_t *sa_props(void *)
 	obs_properties_add_group(p, "blink_group", "Blinking", OBS_GROUP_NORMAL, blink);
 	obs_properties_t *mouth = obs_properties_create();
 	obs_properties_add_bool(mouth, "mouth_on", "Open mouth when talking");
+	obs_properties_add_bool(mouth, "mouth_visemes", "Block mouth shapes (ah / oh / oo / ee / eh / ss)");
+	obs_properties_add_float_slider(mouth, "vis_low_hz", "Round shapes (oh / oo) below (Hz)", 300.0, 2000.0, 50.0);
+	obs_properties_add_float_slider(mouth, "vis_high_hz", "Wide shape (ee) above (Hz)", 1500.0, 4000.0, 50.0);
+	obs_properties_add_float_slider(mouth, "vis_sib_hz", "Thin shape (ss) above (Hz)", 2500.0, 8000.0, 100.0);
+	obs_properties_add_float_slider(mouth, "vis_soft", "Soft shapes (oo / eh) below loudness", 0.1, 0.8, 0.05);
+	obs_properties_add_float_slider(mouth, "vis_hold_ms", "Shape hold time (ms)", 20.0, 200.0, 5.0);
 	obs_property_t *ms = obs_properties_add_list(mouth, "mouth_style", "Mouth style", OBS_COMBO_TYPE_LIST,
 						     OBS_COMBO_FORMAT_INT);
 	obs_property_list_add_int(ms, "Automatic (face map if it has a mouth, otherwise the bar)", 0);
@@ -2803,13 +2831,6 @@ obs_properties_t *sa_props(void *)
 	obs_properties_add_float_slider(lt, "light_angle", "Light direction (left to right)", -90.0, 90.0, 1.0);
 	obs_properties_add_group(p, "light_group", "Lighting", OBS_GROUP_NORMAL, lt);
 
-	obs_properties_t *tg = obs_properties_create();
-	obs_properties_add_bool(tg, "mc_assets_auto", "Download textures from Mojang automatically (needs internet once)");
-	obs_properties_add_text(tg, "mc_assets_version", "Minecraft version (blank = latest)", OBS_TEXT_DEFAULT);
-	obs_properties_add_path(tg, "assets_dir", "Or use an extracted textures folder", OBS_PATH_DIRECTORY, nullptr, nullptr);
-	obs_properties_add_button(tg, "assets_now", "Download / refresh now", assets_refresh_clicked);
-	obs_properties_add_group(p, "assets_group", "Minecraft textures (items, armor, particles)", OBS_GROUP_NORMAL, tg);
-
 	obs_properties_t *sg = obs_properties_create();
 	obs_properties_add_bool(sg, "shadow_on", "Ground shadow");
 	obs_properties_add_float_slider(sg, "shadow_strength", "Shadow strength", 0.0, 1.0, 0.05);
@@ -2818,13 +2839,19 @@ obs_properties_t *sa_props(void *)
 	obs_properties_add_float_slider(sg, "glint_speed", "Enchant glint speed", 0.0, 1.0, 0.05);
 	obs_properties_add_group(p, "shadow_group", "Shadow and glint", OBS_GROUP_NORMAL, sg);
 
+	obs_properties_t *tg = obs_properties_create();
+	obs_properties_add_bool(tg, "mc_assets_auto", "Download textures from Mojang automatically (needs internet once)");
+	obs_properties_add_text(tg, "mc_assets_version", "Minecraft version (blank = latest)", OBS_TEXT_DEFAULT);
+	obs_properties_add_path(tg, "assets_dir", "Or use an extracted textures folder", OBS_PATH_DIRECTORY, nullptr, nullptr);
+	obs_properties_add_button(tg, "assets_now", "Download / refresh now", assets_refresh_clicked);
+	obs_properties_add_group(p, "assets_group", "Minecraft textures (items, armor, particles)", OBS_GROUP_NORMAL, tg);
+
 	obs_properties_t *mg = obs_properties_create();
-	obs_properties_add_float_slider(mg, "body_follow", "Torso follows the look direction", 0.0, 1.0, 0.05);
 	obs_properties_add_float_slider(mg, "squash", "Squash and stretch", 0.0, 2.0, 0.05);
 	obs_properties_add_bool(mg, "idle_on", "Idle behaviors when quiet");
 	obs_properties_add_float_slider(mg, "idle_delay", "Quiet time before idling (s)", 2.0, 60.0, 0.5);
-	obs_properties_add_bool(mg, "mouth_visemes", "Block mouth shapes (ah / oh / ee)");
 	obs_properties_add_group(p, "motion_group", "Body motion", OBS_GROUP_NORMAL, mg);
+
 	obs_properties_add_float_slider(p, "sway", "Head sway and idle motion", 0.0, 3.0, 0.05);
 	obs_properties_add_float_slider(p, "bounce", "Talk reaction", 0.0, 3.0, 0.05);
 	return p;
@@ -2916,10 +2943,10 @@ void sa_destroy(void *data)
 	detach_audio(a);
 	obs_enter_graphics();
 	if (a->skin_texture) gs_texture_destroy(a->skin_texture);
+	if (a->cape_texture) gs_texture_destroy(a->cape_texture);
 	if (a->shadow_tex) gs_texture_destroy(a->shadow_tex);
 	if (a->glint_item) gs_texture_destroy(a->glint_item);
 	if (a->glint_entity) gs_texture_destroy(a->glint_entity);
-	if (a->cape_texture) gs_texture_destroy(a->cape_texture);
 	clear_fx_textures(a);
 	clear_held(a, 0);
 	clear_held(a, 1);
@@ -2955,22 +2982,25 @@ void sa_tick(void *data, float dt)
 	float rate = target > a->open ? 28.f : 12.f;
 	a->open += (target - a->open) * std::min(1.f, dt * rate);
 
+	// Viseme classification from loudness and zero-crossing rate:
+	// 0 closed, 1 ah, 2 oh, 3 ee, 4 oo, 5 eh, 6 ss
 	{
 		a->zcr_s += (a->zcr.load() - a->zcr_s) * std::min(1.f, dt * 12.f);
 		a->vis_hold -= dt;
+		const float lowHz = a->vis_low;
+		const float highHz = std::max(a->vis_high, lowHz + 100.f);
+		const float sibHz = std::max(a->vis_sib, highHz + 100.f);
 		int want = 0;
 		if (a->open > 0.12f) {
-			// Five active mouth shapes selected from progressively higher
-			// zero-crossing bands. 0 remains the closed/silent state.
-			if (a->zcr_s < 800.f) want = 2;       // narrow / closed vowel
-			else if (a->zcr_s < 1500.f) want = 1;  // neutral vowel
-			else if (a->zcr_s < 2200.f) want = 4;  // rounded vowel
-			else if (a->zcr_s < 3000.f) want = 3;  // teeth / spread vowel
-			else want = 5;                         // wide, energetic vowel
+			const bool soft = a->open < a->vis_soft;
+			if (a->zcr_s > sibHz) want = 6;
+			else if (a->zcr_s > highHz) want = 3;
+			else if (a->zcr_s < lowHz) want = soft ? 4 : 2;
+			else want = soft ? 5 : 1;
 		}
 		if (want != a->vis && (a->vis_hold <= 0.f || want == 0)) {
 			a->vis = want;
-			a->vis_hold = 0.07f;
+			a->vis_hold = a->vis_hold_ms / 1000.f;
 		}
 	}
 
@@ -3056,6 +3086,8 @@ void sa_tick(void *data, float dt)
 
 	const float bf = std::clamp(a->body_follow, 0.f, 1.f);
 	if (a->cursor_follow) {
+		// Head (and optionally pupils) track the mouse. Right on the screen is the avatar's
+		// right as seen by the viewer; "Mirror left and right" flips it.
 		float nx = g_cursor_x.load();
 		float ny = g_cursor_y.load();
 		if (a->cursor_invert) nx = -nx;
@@ -3102,9 +3134,12 @@ void sa_tick(void *data, float dt)
 	float old_yaw = a->yaw_eff;
 	a->yaw_eff += (ty - a->yaw_eff) * (1.f - std::exp(-dt * 5.f));
 	float turn_rate = (a->yaw_eff - old_yaw) / std::max(dt, 0.001f);
+	// Positive X rotation sends the hanging lower edge backward (away from
+	// the torso).  The previous negative rest angle folded it through the body.
 	float cape_angle = 0.10f - std::sin(t * 1.7f) * 0.035f
 			 - std::clamp(turn_rate * 0.0025f, -0.35f, 0.35f)
 			 - std::clamp(a->bob.v * -0.003f, -0.25f, 0.25f);
+	// Never let the bottom swing forward through the torso.
 	float cape_target = std::clamp(cape_angle, 0.06f, 0.75f) * a->cape_strength;
 	a->cape_spring.step(cape_target, 18.f, 5.5f, dt);
 
@@ -3139,10 +3174,11 @@ void draw_scene(Avatar *a)
 	float relbow = P.elr - 0.06f - a->talk * 0.35f * (0.5f + 0.5f * nz(t * 2.1f, 5.f));
 	float lelbow = P.ell - 0.06f - a->talk * 0.35f * (0.5f + 0.5f * nz(t * 1.9f, 9.f));
 
-		const float body_yaw = a->by.x;
+	const float body_yaw = a->by.x;
 	const float body_lean = a->bl.x;
 	const float sq_y = 1.f + a->sq.x;
 	const float sq_xz = 1.f / std::sqrt(std::max(0.5f, sq_y));
+
 	float aspect = (float)a->width / (float)a->height;
 	float dist = 46.f / std::max(0.1f, a->cam_zoom);
 
@@ -3158,7 +3194,7 @@ void draw_scene(Avatar *a)
 		gs_matrix_push();
 		float offset_x = a->position_x * view_half_width(a) / 100.f;
 		float offset_y = a->position_y * view_half_height(a) / 100.f;
-				gs_matrix_translate3f(offset_x + a->sway_x, offset_y + body_y, 0.f);
+		gs_matrix_translate3f(offset_x + a->sway_x, offset_y + body_y, 0.f);
 		gs_matrix_scale3f(sq_xz, sq_y, sq_xz);
 		gs_matrix_translate3f(0.f, 12.f, 0.f);
 		gs_matrix_rotaa4f(0.f, 1.f, 0.f, a->yaw_eff * kPi / 180.f);
@@ -3168,7 +3204,7 @@ void draw_scene(Avatar *a)
 	auto upper_in = [&]() {
 		gs_matrix_push();
 		gs_matrix_translate3f(0.f, 12.f + br, 0.f);
-				gs_matrix_rotaa4f(0.f, 1.f, 0.f, body_yaw);
+		gs_matrix_rotaa4f(0.f, 1.f, 0.f, body_yaw);
 		gs_matrix_rotaa4f(1.f, 0.f, 0.f, P.lean + body_lean);
 		gs_matrix_translate3f(0.f, -12.f, 0.f);
 	};
@@ -3197,7 +3233,8 @@ void draw_scene(Avatar *a)
 	gs_eparam_t *fx_gscale_p = a->fx_effect ? gs_effect_get_param_by_name(a->fx_effect, "glint_scale") : nullptr;
 	gs_eparam_t *fx_gstr_p = a->fx_effect ? gs_effect_get_param_by_name(a->fx_effect, "glint_strength") : nullptr;
 	gs_eparam_t *fx_goff_p = a->fx_effect ? gs_effect_get_param_by_name(a->fx_effect, "glint_off") : nullptr;
-	bool glint_entity = false;	gs_effect_t *cur_eff = eff;
+	bool glint_entity = false;
+	gs_effect_t *cur_eff = eff;
 	gs_eparam_t *cur_tint_p = nullptr;
 	float cur_base[3] = {1.f, 1.f, 1.f};
 
@@ -3227,7 +3264,6 @@ void draw_scene(Avatar *a)
 		gs_effect_set_vec4(fx_flash_p, &fc);
 		gs_effect_set_float(fx_glint_p, foil ? 1.f : 0.f);
 		gs_effect_set_float(fx_time_p, a->t);
-
 		gs_texture_t *gt = glint_entity ? (a->glint_entity ? a->glint_entity : a->glint_item)
 						: (a->glint_item ? a->glint_item : a->glint_entity);
 		gs_effect_set_texture(fx_gtex_p, gt ? gt : tx);
@@ -3594,7 +3630,7 @@ void draw_scene(Avatar *a)
 		}
 	};
 
-		if (a->shadow_on && a->shadow_tex && a->fx_effect) {
+	if (a->shadow_on && a->shadow_tex && a->fx_effect) {
 		const float lift_h = std::max(0.f, P.lift + std::clamp(a->bob.x, -1.5f, 3.f));
 		const float hs = 1.f / (1.f + lift_h * 0.12f);
 		const float sz = a->shadow_size * hs;
@@ -3661,7 +3697,7 @@ void draw_scene(Avatar *a)
 		};
 		auto cell = [&](int r, int c, const vec4 &col) { rect((float)c, (float)r, c + 1.f, r + 1.f, col); };
 
-				int pose_now = a->eff_pose;
+		int pose_now = a->eff_pose;
 		bool blink = a->blink_left > 0.f;
 		bool dozing = pose_now == 8;
 		bool cl[2] = {blink || dozing, blink || dozing || a->expression == 7};
@@ -3778,6 +3814,8 @@ void draw_scene(Avatar *a)
 			for (auto &p : pc) cell(p.first + sys, p.second + sxs, fcell(p.first, p.second));
 		}
 
+		// Expressions are positioned from the eye boxes (face map or simple eyes) and
+		// blend with the skin's own pixels instead of using fixed cells and colours.
 		const int E = a->expression;
 		const float faceTop = std::min(eb[0].r0, eb[1].r0);
 		auto mixc = [](const vec4 &p, const vec4 &q, float k) {
@@ -3829,14 +3867,14 @@ void draw_scene(Avatar *a)
 		if (E == 9) {
 			vec4 hc;
 			vec4_set(&hc, 1.f, 0.3f, 0.45f, 1.f);
-			static const char *hp[3] = {"X.X", "XXX", ".X."};
+			static const char *heart[3] = {"X.X", "XXX", ".X."};
 			for (int s = 0; s < 2; s++) {
 				if (cl[s]) continue;
 				const float ox = std::round((eb[s].c0 + eb[s].c1) * 0.5f) - 1.f;
 				const float oy = std::round((eb[s].r0 + eb[s].r1) * 0.5f) - 1.f;
 				for (int y = 0; y < 3; y++)
 					for (int x = 0; x < 3; x++)
-						if (hp[y][x] == 'X') rect(ox + x, oy + y, ox + x + 1.f, oy + y + 1.f, hc);
+						if (heart[y][x] == 'X') rect(ox + x, oy + y, ox + x + 1.f, oy + y + 1.f, hc);
 			}
 		}
 		if (E == 2) {
@@ -3873,6 +3911,8 @@ void draw_scene(Avatar *a)
 			}
 		}
 
+		// Brows only exist in the face map. Loud talking and Surprised lift them,
+		// Anger lowers them.
 		if (mapOn && (a->brow_up || E == 8 || E == 4)) {
 			const bool up = a->brow_up || E == 8;
 			const int dy = up ? -1 : 1;
@@ -3887,7 +3927,9 @@ void draw_scene(Avatar *a)
 					}
 		}
 
-
+		// Mouth: the map's mouth cells when it has them (and you have not forced the bar),
+		// otherwise the simple bar. Both use blocky viseme shapes while talking:
+		// 0 closed, 1 ah, 2 oh, 3 ee, 4 oo, 5 eh, 6 ss.
 		const bool useCells = mapOn && a->mouth_style != 1 && mouthCells > 0;
 		float mw = a->mouth_w;
 		float mx0 = 4.f - mw / 2.f;
@@ -3909,7 +3951,7 @@ void draw_scene(Avatar *a)
 		auto snap = [](float v) { return std::round(v * 2.f) / 2.f; };
 		if (a->mouth_on && shown) {
 			if (useCells) {
-				int mr0 = 99, mr1 = -1, mc0 = 99, mc1 = -1;
+				int mr0 = 99, mc0 = 99, mr1 = -1, mc1 = -1;
 				for (int r = 0; r < 8; r++)
 					for (int c = 0; c < 8; c++)
 						if (m[r][c] == 5 || m[r][c] == 6) {
@@ -3917,18 +3959,13 @@ void draw_scene(Avatar *a)
 							mc0 = std::min(mc0, c); mc1 = std::max(mc1, c);
 						}
 				const float cw = (float)(mc1 - mc0 + 1), ch = (float)(mr1 - mr0 + 1);
+				auto trim_of = [&](float frac) { return cw >= 3.f ? std::max(1, (int)std::floor(cw * frac)) : 0; };
+				const int halfRow = mr0 + (int)std::ceil(ch * 0.5f) - 1;
 				auto allowed = [&](int r, int c) {
-					if (vis == 2) {
-						const int trim = (int)std::floor(cw * 0.25f);
-						return c >= mc0 + trim && c <= mc1 - trim;
-					}
-					if (vis == 3) return r <= mr0 + (int)std::ceil(ch * 0.5f) - 1;
-					if (vis == 4) {
-						const int trim = (int)std::floor(cw * 0.18f);
-						return c >= mc0 + trim && c <= mc1 - trim &&
-						       r >= mr0 + (int)std::floor(ch * 0.12f) &&
-						       r <= mr1 - (int)std::floor(ch * 0.12f);
-					}
+					if (vis == 2) return c >= mc0 + trim_of(0.25f) && c <= mc1 - trim_of(0.25f);
+					if (vis == 3) return r <= halfRow;
+					if (vis == 4) return c >= mc0 + trim_of(0.3f) && c <= mc1 - trim_of(0.3f) && r <= halfRow;
+					if (vis == 6) return r == mr0;
 					return true;
 				};
 				vec4 tongue;
@@ -3936,18 +3973,23 @@ void draw_scene(Avatar *a)
 				for (int r = 0; r < 8; r++)
 					for (int c = 0; c < 8; c++)
 						if (m[r][c] == 5 && allowed(r, c)) cell(r, c, mcol);
-				if ((open > 0.55f || E == 8) && vis != 3 && vis != 4)
+				const bool tongueOk = vis == 0 || vis == 1 || vis == 2;
+				if ((open > 0.55f || E == 8) && tongueOk)
 					for (int r = 0; r < 8; r++)
 						for (int c = 0; c < 8; c++)
 							if (m[r][c] == 6 && allowed(r, c)) cell(r, c, tongue);
 			} else {
 				float mh = closed_h + std::max(open, E == 8 ? 0.6f : 0.f) * (a->mouth_h - closed_h);
 				float bw = mw;
-				if (vis == 1) bw = mw * 0.75f;
-				else if (vis == 2) bw = mw * 0.4f;
-				else if (vis == 3) mh = closed_h + (mh - closed_h) * 0.45f;
-				else if (vis == 4) { bw = mw * 0.55f; mh = closed_h + (mh - closed_h) * 0.8f; }
-				else if (vis == 5) { bw = mw; mh = closed_h + (mh - closed_h) * 1.15f; }
+				switch (vis) {
+				case 1: bw = mw * 0.75f; break;
+				case 2: bw = mw * 0.4f; break;
+				case 3: mh = closed_h + (mh - closed_h) * 0.45f; break;
+				case 4: bw = mw * 0.25f; mh = closed_h + (mh - closed_h) * 0.6f; break;
+				case 5: bw = mw * 0.9f; mh = closed_h + (mh - closed_h) * 0.65f; break;
+				case 6: mh = closed_h; break;
+				default: break;
+				}
 				bw = std::max(1.f, snap(bw));
 				mh = std::max(closed_h, snap(mh));
 				float mt, mb2;
@@ -3955,7 +3997,6 @@ void draw_scene(Avatar *a)
 				rect(4.f - bw * 0.5f, mt, 4.f + bw * 0.5f, mb2, mcol);
 			}
 		}
-
 
 		if (a->guides) {
 			if (mapOn) {
@@ -3981,7 +4022,6 @@ void draw_scene(Avatar *a)
 				rectz(mx0, gt, mx0 + mw, gb, g2, 4.05f);
 			}
 		}
-
 
 		gs_matrix_pop();
 		gs_matrix_pop();
@@ -4060,6 +4100,7 @@ void draw_scene(Avatar *a)
 			if (modern) {
 				parts(1);
 			} else {
+				// Legacy 64x32 skins only contain the hat/ head overlay.
 				root_in();
 				upper_in();
 				head_in();
@@ -4122,12 +4163,12 @@ obs_source_info g_info;
 } // namespace
 
 #include <QCheckBox>
-#include <QSlider>
-#include <QStackedWidget>
-#include <QSignalBlocker>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QScrollArea>
+#include <QSignalBlocker>
+#include <QSlider>
+#include <QStackedWidget>
 #include <functional>
 #include <QCryptographicHash>
 #include <QDateTime>
@@ -4185,7 +4226,7 @@ protected:
 		QPainter p(this);
 		QFont f = p.font();
 		f.setBold(true);
-		f.setPointSize(11);
+		f.setPointSize(8);
 		p.setFont(f);
 		for (int r = 0; r < 8; ++r) {
 			for (int c = 0; c < 8; ++c) {
@@ -4217,7 +4258,7 @@ protected:
 	void mouseMoveEvent(QMouseEvent *e) override { Paint(e); }
 
 private:
-	static constexpr int kCell = 36;
+	static constexpr int kCell = 24;
 	QImage m_face;
 	QStringList m_lines;
 	int m_lastR = -1, m_lastC = -1;
@@ -4539,7 +4580,13 @@ private:
 			 {tr("None"), tr("Blush"), tr("Sweat drop"), tr("Tears"), tr("Anger mark"), tr("Gloom"),
 			  tr("Tired"), tr("Wink"), tr("Surprised"), tr("Hearts")});
 		AddCheck(xl, tr("Open mouth when talking"), "mouth_on");
-		AddCheck(xl, tr("Block mouth shapes (ah/oh/ee)"), "mouth_visemes");
+		AddCheck(xl, tr("Block mouth shapes"), "mouth_visemes",
+			 tr("ah / oh / oo / ee / eh / ss picked from your voice"));
+		AddSlider(xl, tr("Round (oh/oo) below Hz"), "vis_low_hz", 300.0, 2000.0, 50.0, 0);
+		AddSlider(xl, tr("Wide (ee) above Hz"), "vis_high_hz", 1500.0, 4000.0, 50.0, 0);
+		AddSlider(xl, tr("Thin (ss) above Hz"), "vis_sib_hz", 2500.0, 8000.0, 100.0, 0);
+		AddSlider(xl, tr("Soft shapes below loudness"), "vis_soft", 0.1, 0.8, 0.05);
+		AddSlider(xl, tr("Shape hold (ms)"), "vis_hold_ms", 20.0, 200.0, 5.0, 0);
 		AddCombo(xl, tr("Mouth style"), "mouth_style", {tr("Automatic"), tr("Bar"), tr("Face map")});
 		AddSlider(xl, tr("Bar width"), "mouth_w", 1.0, 6.0, 0.5, 1);
 		AddSlider(xl, tr("Bar row"), "mouth_row", 4, 7, 1, 0, true);
