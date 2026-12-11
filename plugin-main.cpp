@@ -415,16 +415,27 @@ struct Avatar {
 	std::atomic<float> rms{0.f};
 	std::atomic<uint64_t> rms_time{0};
 
-	std::atomic<float> zcr{1500.f};
-	float zcr_s = 1500.f;
+	std::atomic<float> f1c{500.f};
+	std::atomic<float> f2c{1500.f};
+	std::atomic<float> hiss{0.f};
+	std::vector<float> fft_ring;
+	int fft_pos = 0;
+	int fft_fill = 0;
+	float f1_s = 500.f, f2_s = 1500.f, hiss_s = 0.f;
+	float f1_lo = 300.f, f1_hi = 800.f, f2_lo = 900.f, f2_hi = 2400.f;
 	int vis = 0;
 	float vis_hold = 0.f;
+	float vis_log = 0.f;
 	bool visemes = true;
-	float vis_low = 1000.f;
-	float vis_high = 2600.f;
-	float vis_sib = 4200.f;
+	bool vis_debug = false;
+	float vis_f1 = 0.5f;
+	float vis_front = 0.6f;
+	float vis_back = 0.4f;
+	float vis_hiss = 0.35f;
 	float vis_soft = 0.4f;
 	float vis_hold_ms = 70.f;
+	bool auto_range = true;
+	float peak_db = -60.f;
 
 	gs_texture_t *shadow_tex = nullptr;
 	gs_texture_t *glint_item = nullptr;
@@ -481,6 +492,68 @@ struct Avatar {
 };
 
 /* ---------- audio ---------- */
+static void fft_inplace(float *re, float *im, int n)
+{
+	for (int i = 1, j = 0; i < n; ++i) {
+		int bit = n >> 1;
+		for (; j & bit; bit >>= 1) j ^= bit;
+		j ^= bit;
+		if (i < j) { std::swap(re[i], re[j]); std::swap(im[i], im[j]); }
+	}
+	for (int len = 2; len <= n; len <<= 1) {
+		const float ang = -2.f * kPi / (float)len;
+		const float wr = std::cos(ang), wi = std::sin(ang);
+		for (int i = 0; i < n; i += len) {
+			float cr = 1.f, ci = 0.f;
+			for (int k = 0; k < len / 2; ++k) {
+				const int u = i + k, v = i + k + len / 2;
+				const float tr = re[v] * cr - im[v] * ci;
+				const float ti = re[v] * ci + im[v] * cr;
+				re[v] = re[u] - tr;
+				im[v] = im[u] - ti;
+				re[u] += tr;
+				im[u] += ti;
+				const float ncr = cr * wr - ci * wi;
+				ci = cr * wi + ci * wr;
+				cr = ncr;
+			}
+		}
+	}
+}
+
+// Rough vowel features from a 1024-sample window: the energy centroid of the
+// F1 band (250-1000 Hz) and F2 band (1000-3200 Hz), plus how much of the
+// energy is high-frequency hiss (4-10 kHz) for s / sh / f sounds.
+static void analyze_voice(Avatar *a, float rate)
+{
+	const int N = 1024;
+	static const std::vector<float> win = []() {
+		std::vector<float> w(N);
+		for (int i = 0; i < N; ++i) w[i] = 0.5f - 0.5f * std::cos(2.f * kPi * (float)i / (float)(N - 1));
+		return w;
+	}();
+	float re[N], im[N];
+	for (int i = 0; i < N; ++i) {
+		re[i] = a->fft_ring[(size_t)((a->fft_pos + i) & (N - 1))] * win[i];
+		im[i] = 0.f;
+	}
+	fft_inplace(re, im, N);
+	const float bin_hz = rate / (float)N;
+	double e1 = 0.0, w1 = 0.0, e2 = 0.0, w2 = 0.0, eh = 0.0, et = 0.0;
+	for (int k = 1; k < N / 2; ++k) {
+		const float f = (float)k * bin_hz;
+		const double p = (double)re[k] * re[k] + (double)im[k] * im[k];
+		if (f >= 250.f && f < 1000.f) { e1 += p; w1 += p * f; }
+		else if (f >= 1000.f && f < 3200.f) { e2 += p; w2 += p * f; }
+		if (f >= 250.f && f < 10000.f) et += p;
+		if (f >= 4000.f && f < 10000.f) eh += p;
+	}
+	if (et < 0.05 || e1 <= 0.0 || e2 <= 0.0) return;
+	a->f1c.store((float)(w1 / e1));
+	a->f2c.store((float)(w2 / e2));
+	a->hiss.store((float)(eh / et));
+}
+
 void audio_cb(void *param, obs_source_t *, const struct audio_data *audio, bool muted)
 {
 	Avatar *a = static_cast<Avatar *>(param);
@@ -488,22 +561,24 @@ void audio_cb(void *param, obs_source_t *, const struct audio_data *audio, bool 
 	if (!muted && audio->frames && audio->data[0]) {
 		const float *d = reinterpret_cast<const float *>(audio->data[0]);
 		double sum = 0.0;
-		uint32_t cross = 0;
-		int sign = 0;
-		for (uint32_t i = 0; i < audio->frames; i++) {
-			sum += (double)d[i] * d[i];
-			const int s = d[i] > 0.004f ? 1 : (d[i] < -0.004f ? -1 : 0);
-			if (s) {
-				if (sign && s != sign) cross++;
-				sign = s;
-			}
-		}
+		for (uint32_t i = 0; i < audio->frames; i++) sum += (double)d[i] * d[i];
 		level = (float)std::sqrt(sum / audio->frames);
-		if (level > 0.003f) {
-			struct obs_audio_info oai;
-			float rate = 48000.f;
-			if (obs_get_audio_info(&oai)) rate = (float)oai.samples_per_sec;
-			a->zcr.store((float)cross * 0.5f * rate / (float)audio->frames);
+
+		if (a->fft_ring.size() != 1024) {
+			a->fft_ring.assign(1024, 0.f);
+			a->fft_pos = 0;
+			a->fft_fill = 0;
+		}
+		struct obs_audio_info oai;
+		float rate = 48000.f;
+		if (obs_get_audio_info(&oai)) rate = (float)oai.samples_per_sec;
+		for (uint32_t i = 0; i < audio->frames; i++) {
+			a->fft_ring[(size_t)a->fft_pos] = d[i];
+			a->fft_pos = (a->fft_pos + 1) & 1023;
+			if (++a->fft_fill >= 512) {
+				a->fft_fill = 0;
+				if (level > 0.003f) analyze_voice(a, rate);
+			}
 		}
 	}
 	a->rms.store(level);
@@ -2466,9 +2541,12 @@ void sa_update(void *data, obs_data_t *s)
 	a->idle_on = obs_data_get_bool(s, "idle_on");
 	a->idle_delay = (float)obs_data_get_double(s, "idle_delay");
 	a->visemes = obs_data_get_bool(s, "mouth_visemes");
-	a->vis_low = (float)obs_data_get_double(s, "vis_low_hz");
-	a->vis_high = (float)obs_data_get_double(s, "vis_high_hz");
-	a->vis_sib = (float)obs_data_get_double(s, "vis_sib_hz");
+	a->vis_f1 = (float)obs_data_get_double(s, "vis_f1");
+	a->vis_front = (float)obs_data_get_double(s, "vis_front");
+	a->vis_back = (float)obs_data_get_double(s, "vis_back");
+	a->vis_hiss = (float)obs_data_get_double(s, "vis_hiss");
+	a->vis_debug = obs_data_get_bool(s, "vis_debug");
+	a->auto_range = obs_data_get_bool(s, "auto_range");
 	a->vis_soft = (float)obs_data_get_double(s, "vis_soft");
 	a->vis_hold_ms = (float)obs_data_get_double(s, "vis_hold_ms");
 	a->glint_strength = (float)obs_data_get_double(s, "glint_strength");
@@ -2610,9 +2688,12 @@ void sa_defaults(obs_data_t *s)
 	obs_data_set_default_bool(s, "idle_on", true);
 	obs_data_set_default_double(s, "idle_delay", 8.0);
 	obs_data_set_default_bool(s, "mouth_visemes", true);
-	obs_data_set_default_double(s, "vis_low_hz", 1000.0);
-	obs_data_set_default_double(s, "vis_high_hz", 2600.0);
-	obs_data_set_default_double(s, "vis_sib_hz", 4200.0);
+	obs_data_set_default_double(s, "vis_f1", 0.5);
+	obs_data_set_default_double(s, "vis_front", 0.6);
+	obs_data_set_default_double(s, "vis_back", 0.4);
+	obs_data_set_default_double(s, "vis_hiss", 0.35);
+	obs_data_set_default_bool(s, "vis_debug", false);
+	obs_data_set_default_bool(s, "auto_range", true);
 	obs_data_set_default_double(s, "vis_soft", 0.4);
 	obs_data_set_default_double(s, "vis_hold_ms", 70.0);
 	obs_data_set_default_double(s, "glint_strength", 0.75);
@@ -2761,9 +2842,12 @@ obs_properties_t *sa_props(void *)
 	obs_properties_t *mouth = obs_properties_create();
 	obs_properties_add_bool(mouth, "mouth_on", "Open mouth when talking");
 	obs_properties_add_bool(mouth, "mouth_visemes", "Block mouth shapes (ah / oh / oo / ee / eh / ss)");
-	obs_properties_add_float_slider(mouth, "vis_low_hz", "Round shapes (oh / oo) below (Hz)", 300.0, 2000.0, 50.0);
-	obs_properties_add_float_slider(mouth, "vis_high_hz", "Wide shape (ee) above (Hz)", 1500.0, 4000.0, 50.0);
-	obs_properties_add_float_slider(mouth, "vis_sib_hz", "Thin shape (ss) above (Hz)", 2500.0, 8000.0, 100.0);
+	obs_properties_add_bool(mouth, "auto_range", "Auto mouth range (adapts to how loud you are)");
+	obs_properties_add_float_slider(mouth, "vis_f1", "Open vowels (ah / eh) above openness", 0.1, 0.9, 0.05);
+	obs_properties_add_float_slider(mouth, "vis_front", "Front vowels (ee / eh) above frontness", 0.3, 0.95, 0.05);
+	obs_properties_add_float_slider(mouth, "vis_back", "Back vowels (oh / oo) below frontness", 0.05, 0.7, 0.05);
+	obs_properties_add_float_slider(mouth, "vis_hiss", "Hiss (ss) above hissiness", 0.05, 0.9, 0.05);
+	obs_properties_add_bool(mouth, "vis_debug", "Log viseme detection (OBS log)");
 	obs_properties_add_float_slider(mouth, "vis_soft", "Soft shapes (oo / eh) below loudness", 0.1, 0.8, 0.05);
 	obs_properties_add_float_slider(mouth, "vis_hold_ms", "Shape hold time (ms)", 20.0, 200.0, 5.0);
 	obs_property_t *ms = obs_properties_add_list(mouth, "mouth_style", "Mouth style", OBS_COMBO_TYPE_LIST,
@@ -2978,29 +3062,66 @@ void sa_tick(void *data, float dt)
 	uint64_t age = os_gettime_ns() - a->rms_time.load();
 	if (age > 150000000ULL) level = 0.f;
 	float db = 20.f * std::log10(level + 1e-9f);
-	float target = std::clamp((db - a->thr_db) / std::max(1.f, a->range_db), 0.f, 1.f);
+	float range = a->range_db;
+	if (a->auto_range) {
+		if (db > a->peak_db) a->peak_db = db;
+		else a->peak_db -= dt * 1.5f;
+		a->peak_db = std::max(a->peak_db, a->thr_db + 10.f);
+		range = std::clamp(a->peak_db - a->thr_db, 10.f, 60.f);
+	}
+	float target = std::clamp((db - a->thr_db) / std::max(1.f, range), 0.f, 1.f);
 	float rate = target > a->open ? 28.f : 12.f;
 	a->open += (target - a->open) * std::min(1.f, dt * rate);
 
-	// Viseme classification from loudness and zero-crossing rate:
+	// Viseme classification from vowel resonances (F1 openness, F2 frontness) and hiss.
+	// Positions are normalised against your recent range so every voice gets the full spread.
 	// 0 closed, 1 ah, 2 oh, 3 ee, 4 oo, 5 eh, 6 ss
 	{
-		a->zcr_s += (a->zcr.load() - a->zcr_s) * std::min(1.f, dt * 12.f);
+		const float k = std::min(1.f, dt * 15.f);
+		a->f1_s += (a->f1c.load() - a->f1_s) * k;
+		a->f2_s += (a->f2c.load() - a->f2_s) * k;
+		a->hiss_s += (a->hiss.load() - a->hiss_s) * k;
 		a->vis_hold -= dt;
-		const float lowHz = a->vis_low;
-		const float highHz = std::max(a->vis_high, lowHz + 100.f);
-		const float sibHz = std::max(a->vis_sib, highHz + 100.f);
+
+		const bool voiced = a->open > 0.15f && a->hiss_s < a->vis_hiss;
+		auto track = [&](float c, float &lo, float &hi, float min_span) {
+			if (c < lo) lo = c;
+			else lo += (c - lo) * std::min(1.f, dt * 0.08f);
+			if (c > hi) hi = c;
+			else hi += (c - hi) * std::min(1.f, dt * 0.08f);
+			if (hi - lo < min_span) {
+				const float mid = (hi + lo) * 0.5f;
+				lo = mid - min_span * 0.5f;
+				hi = mid + min_span * 0.5f;
+			}
+		};
+		if (voiced) {
+			track(a->f1_s, a->f1_lo, a->f1_hi, 200.f);
+			track(a->f2_s, a->f2_lo, a->f2_hi, 500.f);
+		}
+		const float p1 = std::clamp((a->f1_s - a->f1_lo) / (a->f1_hi - a->f1_lo), 0.f, 1.f);
+		const float p2 = std::clamp((a->f2_s - a->f2_lo) / (a->f2_hi - a->f2_lo), 0.f, 1.f);
+
 		int want = 0;
 		if (a->open > 0.12f) {
 			const bool soft = a->open < a->vis_soft;
-			if (a->zcr_s > sibHz) want = 6;
-			else if (a->zcr_s > highHz) want = 3;
-			else if (a->zcr_s < lowHz) want = soft ? 4 : 2;
-			else want = soft ? 5 : 1;
+			const bool open_v = p1 >= a->vis_f1;
+			if (a->hiss_s > a->vis_hiss) want = 6;
+			else if (p2 >= a->vis_front) want = open_v ? 5 : 3;
+			else if (p2 <= a->vis_back) want = open_v ? 1 : (soft ? 4 : 2);
+			else want = open_v ? 1 : 5;
 		}
 		if (want != a->vis && (a->vis_hold <= 0.f || want == 0)) {
 			a->vis = want;
 			a->vis_hold = a->vis_hold_ms / 1000.f;
+		}
+		if (a->vis_debug) {
+			a->vis_log -= dt;
+			if (a->vis_log <= 0.f) {
+				a->vis_log = 0.4f;
+				obs_log(LOG_INFO, "[skin-avatar] viseme f1=%.0f(%.2f) f2=%.0f(%.2f) hiss=%.2f open=%.2f -> %d",
+					a->f1_s, p1, a->f2_s, p2, a->hiss_s, a->open, a->vis);
+			}
 		}
 	}
 
@@ -4582,9 +4703,13 @@ private:
 		AddCheck(xl, tr("Open mouth when talking"), "mouth_on");
 		AddCheck(xl, tr("Block mouth shapes"), "mouth_visemes",
 			 tr("ah / oh / oo / ee / eh / ss picked from your voice"));
-		AddSlider(xl, tr("Round (oh/oo) below Hz"), "vis_low_hz", 300.0, 2000.0, 50.0, 0);
-		AddSlider(xl, tr("Wide (ee) above Hz"), "vis_high_hz", 1500.0, 4000.0, 50.0, 0);
-		AddSlider(xl, tr("Thin (ss) above Hz"), "vis_sib_hz", 2500.0, 8000.0, 100.0, 0);
+		AddCheck(xl, tr("Auto mouth range"), "auto_range",
+			 tr("Adapts mouth size to how loud you are, so it uses its full range"));
+		AddSlider(xl, tr("Open (ah/eh) above openness"), "vis_f1", 0.1, 0.9, 0.05);
+		AddSlider(xl, tr("Front (ee/eh) above frontness"), "vis_front", 0.3, 0.95, 0.05);
+		AddSlider(xl, tr("Back (oh/oo) below frontness"), "vis_back", 0.05, 0.7, 0.05);
+		AddSlider(xl, tr("Hiss (ss) above hissiness"), "vis_hiss", 0.05, 0.9, 0.05);
+		AddCheck(xl, tr("Log detection to OBS log"), "vis_debug");
 		AddSlider(xl, tr("Soft shapes below loudness"), "vis_soft", 0.1, 0.8, 0.05);
 		AddSlider(xl, tr("Shape hold (ms)"), "vis_hold_ms", 20.0, 200.0, 5.0, 0);
 		AddCombo(xl, tr("Mouth style"), "mouth_style", {tr("Automatic"), tr("Bar"), tr("Face map")});
