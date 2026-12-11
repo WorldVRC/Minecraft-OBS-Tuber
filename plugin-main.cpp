@@ -2586,6 +2586,16 @@ void sa_defaults(obs_data_t *s)
 	obs_data_set_default_string(s, "mc_username", "");
 	obs_data_set_default_int(s, "mc_refresh_sec", 15);
 	obs_data_set_default_bool(s, "mc_cape", true);
+	obs_data_set_default_bool(s, "shadow_on", true);
+	obs_data_set_default_double(s, "shadow_strength", 0.6);
+	obs_data_set_default_double(s, "shadow_size", 1.0);
+	obs_data_set_default_double(s, "body_follow", 0.35);
+	obs_data_set_default_double(s, "squash", 1.0);
+	obs_data_set_default_bool(s, "idle_on", true);
+	obs_data_set_default_double(s, "idle_delay", 8.0);
+	obs_data_set_default_bool(s, "mouth_visemes", true);
+	obs_data_set_default_double(s, "glint_strength", 0.75);
+	obs_data_set_default_double(s, "glint_speed", 0.5);
 }
 
 bool add_audio_sources(void *param, obs_source_t *src)
@@ -2635,16 +2645,6 @@ bool remove_cape_clicked(obs_properties_t *, obs_property_t *, void *data)
 	obs_source_update(a->self, st);
 	obs_data_release(st);
 	return true;
-	obs_data_set_default_bool(s, "shadow_on", true);
-	obs_data_set_default_double(s, "shadow_strength", 0.6);
-	obs_data_set_default_double(s, "shadow_size", 1.0);
-	obs_data_set_default_double(s, "body_follow", 0.35);
-	obs_data_set_default_double(s, "squash", 1.0);
-	obs_data_set_default_bool(s, "idle_on", true);
-	obs_data_set_default_double(s, "idle_delay", 8.0);
-	obs_data_set_default_bool(s, "mouth_visemes", true);
-	obs_data_set_default_double(s, "glint_strength", 0.75);
-	obs_data_set_default_double(s, "glint_speed", 0.5);
 }
 
 obs_properties_t *sa_props(void *)
@@ -2700,8 +2700,6 @@ obs_properties_t *sa_props(void *)
 		const char *pnames[kPoseCount] = {"Standing", "Sitting", "Wave", "Cheer", "Shrug", "Hands on hips",
 					  "Arms crossed", "Thinking", "Dozing", "Lean forward", "Hop", "Float",
 					  "Walk", "Run", "Stretch"};
-	const char *enames[kExprCount] = {"None", "Blush", "Sweat drop", "Tears", "Anger mark", "Gloom", "Tired", "Wink",
-					  "Surprised", "Hearts"};
 	for (int i = 0; i < kPoseCount; i++) obs_property_list_add_int(po, pnames[i], i);
 	obs_properties_add_bool(pg, "sitting", "Sitting (overrides pose)");
 	obs_property_t *ex = obs_properties_add_list(pg, "expression", "Expression", OBS_COMBO_TYPE_LIST,
