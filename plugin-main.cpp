@@ -33,6 +33,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cctype>
 #include <cmath>
 #include <cstring>
 #include <cstdlib>
@@ -437,6 +438,17 @@ struct Avatar {
 	bool auto_range = true;
 	float peak_db = -60.f;
 
+	bool invisible = false;
+	bool potion_on = true;
+	float potion_density = 1.f;
+	bool potion_faint = false;
+	std::vector<uint32_t> potion_colors;
+	float potion_rgb[3] = {1.f, 1.f, 1.f};
+	int potion_n = 0;
+	float potion_emit = 0.f;
+	std::vector<Particle> potion_p;
+	std::vector<gs_texture_t *> potion_tex;
+
 	gs_texture_t *shadow_tex = nullptr;
 	gs_texture_t *glint_item = nullptr;
 	gs_texture_t *glint_entity = nullptr;
@@ -743,6 +755,50 @@ void textured_floor(float hx, float hz, float y)
 	}
 }
 
+struct PotionDef { const char *id; uint32_t rgb; };
+const PotionDef kPotionDefs[] = {
+	{"speed", 0x33EBFF}, {"slowness", 0x8BAFE0}, {"haste", 0xD9C043}, {"mining_fatigue", 0x4A4217},
+	{"strength", 0xFFC700}, {"instant_health", 0xF82423}, {"instant_damage", 0x430A09},
+	{"jump_boost", 0xFDFF84}, {"nausea", 0x551D4A}, {"regeneration", 0xCD5CAB},
+	{"resistance", 0x99453A}, {"fire_resistance", 0xE49A3A}, {"water_breathing", 0x98DAC0},
+	{"invisibility", 0xF6F6F6}, {"blindness", 0x1F1F23}, {"night_vision", 0xC2FF66},
+	{"hunger", 0x587653}, {"weakness", 0x484D48}, {"poison", 0x87A363}, {"wither", 0x352A27},
+	{"health_boost", 0xF87D23}, {"absorption", 0x2552A5}, {"saturation", 0xF82423},
+	{"glowing", 0x94A061}, {"levitation", 0xCEFFFF}, {"luck", 0x59C106}, {"bad_luck", 0xC0A44D},
+	{"slow_falling", 0xF3CFB9}, {"conduit_power", 0x1DC2D1}, {"dolphins_grace", 0x88A3BE},
+	{"bad_omen", 0x0B6138}, {"hero_of_the_village", 0x44FF44}, {"darkness", 0x292721},
+	{"trial_omen", 0x16A6A6}, {"raid_omen", 0xDE4058}, {"wind_charged", 0xBDC9FF},
+	{"weaving", 0x78695A}, {"oozing", 0x99FFA3}, {"infested", 0x8C9B8C}
+};
+const int kPotionDefCount = (int)(sizeof(kPotionDefs) / sizeof(kPotionDefs[0]));
+
+// Accepts effect names (speed, minecraft:regeneration) and #RRGGBB, separated by commas or spaces.
+void parse_potion_colors(const std::string &list, std::vector<uint32_t> &out)
+{
+	out.clear();
+	std::string tok;
+	auto flush = [&]() {
+		if (tok.empty()) return;
+		std::string t = tok;
+		tok.clear();
+		if (t[0] == '#') {
+			char *e = nullptr;
+			const unsigned long v = std::strtoul(t.c_str() + 1, &e, 16);
+			if (e != t.c_str() + 1) out.push_back((uint32_t)(v & 0xFFFFFF));
+			return;
+		}
+		const size_t c = t.find_last_of(":.");
+		if (c != std::string::npos) t = t.substr(c + 1);
+		for (int i = 0; i < kPotionDefCount; ++i)
+			if (t == kPotionDefs[i].id) { out.push_back(kPotionDefs[i].rgb); return; }
+	};
+	for (char ch : list) {
+		if (ch == ',' || ch == ' ' || ch == ';' || ch == '\n' || ch == '\t') flush();
+		else tok += (char)std::tolower((unsigned char)ch);
+	}
+	flush();
+}
+
 void parse_face_map(Avatar *a, const std::string &txt)
 {
 	std::memset(a->fmap, 0, sizeof(a->fmap));
@@ -1039,6 +1095,9 @@ void fx_bounds(const Avatar *a, float z, float &hw, float &hh)
 
 void clear_fx_textures(Avatar *a)
 {
+	for (gs_texture_t *tex : a->potion_tex)
+		if (tex) gs_texture_destroy(tex);
+	a->potion_tex.clear();
 	for (auto &frames : a->fx_textures) {
 		for (gs_texture_t *tex : frames)
 			if (tex) gs_texture_destroy(tex);
@@ -1111,6 +1170,25 @@ gs_texture_t *make_fallback_sprite(int type)
 	}
 }
 
+gs_texture_t *make_potion_fallback(int frame)
+{
+	std::vector<uint8_t> px((size_t)8 * 8 * 4, 0);
+	const float r = 3.6f - 0.4f * (float)frame;
+	for (int y = 0; y < 8; ++y) {
+		for (int x = 0; x < 8; ++x) {
+			const float dx = (float)x + 0.5f - 4.f, dy = (float)y + 0.5f - 4.f;
+			const float d = std::sqrt(dx * dx + dy * dy);
+			if (d > std::max(r, 0.8f)) continue;
+			const float k = d > r - 1.f ? 0.75f : 1.f;
+			uint8_t *o = &px[((size_t)y * 8 + x) * 4];
+			o[0] = o[1] = o[2] = (uint8_t)(255.f * k);
+			o[3] = 255;
+		}
+	}
+	const uint8_t *data = px.data();
+	return gs_texture_create(8, 8, GS_RGBA, 1, &data, 0);
+}
+
 void load_fx_textures(Avatar *a, const std::string &directory)
 {
 	clear_fx_textures(a);
@@ -1158,6 +1236,26 @@ void load_fx_textures(Avatar *a, const std::string &directory)
 		gs_texture_t *tex = make_fallback_sprite(type);
 		if (tex) a->fx_textures[type].push_back(tex);
 	}
+	// Potion swirl frames (large to small over a particle's life): effect_0..7, or spell_0..7 on older versions.
+	auto load_potion = [&](const char *prefix) {
+		for (int i = 0; i < 8 && !directory.empty(); ++i) {
+			std::string path = directory;
+			if (path.back() != '/' && path.back() != '\\') path += '/';
+			path += std::string(prefix) + std::to_string(i) + ".png";
+			gs_texture_t *tex = gs_texture_create_from_file(path.c_str());
+			if (!tex) break;
+			a->potion_tex.push_back(tex);
+		}
+		if (a->potion_tex.size() != 8) {
+			for (gs_texture_t *tex : a->potion_tex) gs_texture_destroy(tex);
+			a->potion_tex.clear();
+		}
+	};
+	load_potion("effect_");
+	if (a->potion_tex.empty()) load_potion("spell_");
+	if (a->potion_tex.empty())
+		for (int i = 0; i < 8; ++i) a->potion_tex.push_back(make_potion_fallback(i));
+
 	a->fx_ready = true;
 }
 
@@ -1482,6 +1580,48 @@ void fx_draw(Avatar *a, gs_effect_t *def_eff, float zmin = -1e9f, float zmax = 1
 			gs_effect_update_params(eff);
 			textured_quad(p.x, p.y, p.z, width, height, p.rot);
 		}
+	}
+}
+
+
+// Vanilla-style effect particles: about 10 per second inside the body, rising slowly,
+// living 0.4 to 2 seconds and stepping through the 8 swirl frames as they age.
+void potion_update(Avatar *a, float dt)
+{
+	if (a->potion_on && a->potion_n > 0 && !a->potion_tex.empty()) {
+		a->potion_emit += dt * 10.f * a->potion_density * (a->potion_faint ? 0.4f : 1.f) * (a->invisible ? 0.133f : 1.f);
+		while (a->potion_emit >= 1.f) {
+			a->potion_emit -= 1.f;
+			if (a->potion_p.size() >= 400) continue;
+			Particle p{};
+			p.x = rnd(-5.f, 5.f);
+			p.y = rnd(1.f, 31.f);
+			p.z = rnd(-4.f, 4.f);
+			p.vx = rnd(-2.f, 2.f);
+			p.vz = rnd(-2.f, 2.f);
+			p.maxlife = p.life = (8.f / (rnd(0.f, 1.f) * 0.8f + 0.2f)) / 20.f;
+			p.size = rnd(0.8f, 1.2f);
+			p.seed = rnd(0.75f, 1.f);
+			a->potion_p.push_back(p);
+		}
+	} else {
+		a->potion_emit = 0.f;
+	}
+	for (size_t i = 0; i < a->potion_p.size();) {
+		Particle &p = a->potion_p[i];
+		p.life -= dt;
+		if (p.life <= 0.f) {
+			p = a->potion_p.back();
+			a->potion_p.pop_back();
+			continue;
+		}
+		p.vy += (25.6f - 0.82f * p.vy) * dt;
+		p.vx -= 0.82f * p.vx * dt;
+		p.vz -= 0.82f * p.vz * dt;
+		p.x += p.vx * dt;
+		p.y += p.vy * dt;
+		p.z += p.vz * dt;
+		++i;
 	}
 }
 
@@ -2533,6 +2673,33 @@ void sa_update(void *data, obs_data_t *s)
 	a->fx_size = (float)obs_data_get_double(s, "fx_size");
 	a->fx_wind = (float)obs_data_get_double(s, "fx_wind");
 
+	a->potion_on = obs_data_get_bool(s, "potion_fx");
+	a->potion_density = (float)obs_data_get_double(s, "potion_density");
+	a->potion_faint = obs_data_get_bool(s, "potion_faint");
+	{
+		std::string list = obs_data_get_string(s, "potion_effects");
+		if (a->link_on) {
+			const std::string lk = obs_data_get_string(s, "potion_link");
+			if (!lk.empty()) list += (list.empty() ? "" : ",") + lk;
+		}
+		parse_potion_colors(list, a->potion_colors);
+		std::string low = list;
+		for (char &ch : low) ch = (char)std::tolower((unsigned char)ch);
+		a->invisible = obs_data_get_bool(s, "invisible") || low.find("invisibility") != std::string::npos;
+		a->potion_n = (int)a->potion_colors.size();
+		float sr = 0.f, sg = 0.f, sb = 0.f;
+		for (uint32_t c : a->potion_colors) {
+			sr += (float)((c >> 16) & 0xFF) / 255.f;
+			sg += (float)((c >> 8) & 0xFF) / 255.f;
+			sb += (float)(c & 0xFF) / 255.f;
+		}
+		if (a->potion_n > 0) {
+			a->potion_rgb[0] = sr / (float)a->potion_n;
+			a->potion_rgb[1] = sg / (float)a->potion_n;
+			a->potion_rgb[2] = sb / (float)a->potion_n;
+		}
+	}
+
 	a->shadow_on = obs_data_get_bool(s, "shadow_on");
 	a->shadow_strength = (float)obs_data_get_double(s, "shadow_strength");
 	a->shadow_size = (float)obs_data_get_double(s, "shadow_size");
@@ -2656,6 +2823,12 @@ void sa_defaults(obs_data_t *s)
 	obs_data_set_default_double(s, "fx_speed", 1.0);
 	obs_data_set_default_double(s, "fx_size", 1.0);
 	obs_data_set_default_double(s, "fx_wind", 0.0);
+	obs_data_set_default_bool(s, "potion_fx", true);
+	obs_data_set_default_string(s, "potion_effects", "");
+	obs_data_set_default_string(s, "potion_link", "");
+	obs_data_set_default_double(s, "potion_density", 1.0);
+	obs_data_set_default_bool(s, "potion_faint", false);
+	obs_data_set_default_bool(s, "invisible", false);
 	obs_data_set_default_bool(s, "show_outer_layer", true);
 	obs_data_set_default_bool(s, "skin_layers", true);
 	obs_data_set_default_double(s, "layer_depth", 0.6);
@@ -2878,6 +3051,13 @@ obs_properties_t *sa_props(void *)
 	obs_properties_add_float_slider(fx, "fx_size", "Size", 0.4, 3.0, 0.05);
 	obs_properties_add_float_slider(fx, "fx_wind", "Wind", -2.0, 2.0, 0.05);
 	obs_properties_add_group(p, "fx_group", "Particles", OBS_GROUP_NORMAL, fx);
+	obs_properties_t *pt = obs_properties_create();
+	obs_properties_add_bool(pt, "potion_fx", "Emit potion effect particles");
+	obs_properties_add_bool(pt, "invisible", "Invisible (hides the player, keeps armor and held items; also on when an invisibility effect is listed)");
+	obs_properties_add_text(pt, "potion_effects", "Effects (names or #hex, e.g. speed, regeneration)", OBS_TEXT_DEFAULT);
+	obs_properties_add_float_slider(pt, "potion_density", "Amount", 0.2, 3.0, 0.05);
+	obs_properties_add_bool(pt, "potion_faint", "Faint (beacon style)");
+	obs_properties_add_group(p, "potion_group", "Potion effects (also read from the Minecraft link)", OBS_GROUP_NORMAL, pt);
 	obs_properties_t *mc = obs_properties_create();
 	obs_properties_add_bool(mc, "mc_sync", "Sync skin from a Minecraft (Java) account");
 	obs_properties_add_text(mc, "mc_username", "Username or UUID", OBS_TEXT_DEFAULT);
@@ -3265,6 +3445,7 @@ void sa_tick(void *data, float dt)
 	a->cape_spring.step(cape_target, 18.f, 5.5f, dt);
 
 	fx_update(a, dt);
+	potion_update(a, dt);
 }
 
 struct Box { float c0 = 99.f, r0 = 99.f, c1 = -99.f, r1 = -99.f; bool ok = false; };
@@ -3751,7 +3932,7 @@ void draw_scene(Avatar *a)
 		}
 	};
 
-	if (a->shadow_on && a->shadow_tex && a->fx_effect) {
+	if (a->shadow_on && a->shadow_tex && a->fx_effect && !a->invisible) {
 		const float lift_h = std::max(0.f, P.lift + std::clamp(a->bob.x, -1.5f, 3.f));
 		const float hs = 1.f / (1.f + lift_h * 0.12f);
 		const float sz = a->shadow_size * hs;
@@ -3775,7 +3956,8 @@ void draw_scene(Avatar *a)
 		bind(a->skin_texture, false);
 	}
 
-	while (gs_effect_loop(cur_eff, "Draw")) parts(0);
+	if (!a->invisible)
+		while (gs_effect_loop(cur_eff, "Draw")) parts(0);
 
 	gs_effect_t *solid = obs_get_base_effect(OBS_EFFECT_SOLID);
 	gs_eparam_t *cp = gs_effect_get_param_by_name(solid, "color");
@@ -3786,7 +3968,7 @@ void draw_scene(Avatar *a)
 	mcol = color_from(a->mouth_color);
 	bcol = color_from(a->blink_color);
 
-	while (gs_effect_loop(solid, "Solid")) {
+	if (!a->invisible) while (gs_effect_loop(solid, "Solid")) {
 		root_in();
 		upper_in();
 		head_in();
@@ -4152,7 +4334,7 @@ void draw_scene(Avatar *a)
 	/* Minecraft-style cape: a 10x16x1 cuboid with the standard 64x32
 	 * cape atlas.  The rear panel uses (1,1)-(11,17), the lining uses
 	 * (12,1)-(22,17), and the narrow strips wrap the four edges. */
-	if (a->cape_enabled && a->cape_texture) {
+	if (a->cape_enabled && a->cape_texture && !a->invisible) {
 		gs_matrix_push();
 		root_in();
 		upper_in();
@@ -4215,7 +4397,7 @@ void draw_scene(Avatar *a)
 	// OBS 31.1.1 does not expose a public depth-write toggle. Keep the
 	// normal depth state here; transparent overlays need alpha-tested
 	// rendering to avoid transparent texels affecting depth.
-	if (a->show_outer_layer) {
+	if (a->show_outer_layer && !a->invisible) {
 		bind(a->skin_texture, false);
 		while (gs_effect_loop(cur_eff, "Draw")) {
 			if (modern) {
@@ -4238,6 +4420,46 @@ void draw_scene(Avatar *a)
 
 	// Held items continue with the normal OBS depth state.
 	held_draw();
+
+	auto potion_draw = [&]() {
+		if (a->potion_p.empty() || a->potion_tex.empty() || !a->fx_effect) return;
+		const float yaw = a->yaw_eff * kPi / 180.f;
+		const float cs = std::cos(yaw), sn = std::sin(yaw);
+		const float ox = a->position_x * view_half_width(a) / 100.f + a->sway_x;
+		const float oy = a->position_y * view_half_height(a) / 100.f + body_y;
+		struct PItem { float x, y, z; const Particle *p; };
+		std::vector<PItem> items;
+		items.reserve(a->potion_p.size());
+		for (const Particle &p : a->potion_p) {
+			const float lx = p.x * sq_xz, lz = p.z * sq_xz;
+			items.push_back({ox + lx * cs + lz * sn, oy + p.y * sq_y, -lx * sn + lz * cs, &p});
+		}
+		std::sort(items.begin(), items.end(), [](const PItem &l, const PItem &r) { return l.z < r.z; });
+		reset_fx_params();
+		const float alpha = a->potion_faint ? 0.15f : 1.f;
+		const size_t frames = a->potion_tex.size();
+		while (gs_effect_loop(a->fx_effect, "Draw")) {
+			for (const PItem &it : items) {
+				const Particle &p = *it.p;
+				const float age = 1.f - p.life / p.maxlife;
+				const size_t fi = std::min(frames - 1, (size_t)(std::clamp(age, 0.f, 0.999f) * (float)frames));
+				gs_texture_t *tex = a->potion_tex[fi];
+				if (!tex) continue;
+				vec4 tc;
+				vec4_set(&tc, a->potion_rgb[0] * p.seed, a->potion_rgb[1] * p.seed, a->potion_rgb[2] * p.seed, alpha);
+				gs_effect_set_texture(fx_img, tex);
+				gs_effect_set_vec4(fx_tint_p, &tc);
+				gs_effect_update_params(a->fx_effect);
+				const float w = 2.6f * p.size;
+				gs_matrix_push();
+				gs_matrix_translate3f(it.x, it.y, it.z);
+				gs_matrix_rotaa4f(1.f, 0.f, 0.f, -a->cam_pitch * kPi / 180.f);
+				textured_quad(0.f, 0.f, 0.f, w, w, 0.f);
+				gs_matrix_pop();
+			}
+		}
+	};
+	potion_draw();
 
 	draw_particles(0.f, 1e9f);
 
@@ -4284,6 +4506,7 @@ obs_source_info g_info;
 } // namespace
 
 #include <QCheckBox>
+#include <QLineEdit>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QScrollArea>
@@ -4447,7 +4670,7 @@ private slots:
 	void OnMouthColorClicked() { PickColour(m_mouthColor, "mouth_color"); }
 
 private:
-	enum BindKind { BindBool, BindCombo, BindSlider, BindIntSlider };
+	enum BindKind { BindBool, BindCombo, BindSlider, BindIntSlider, BindText };
 	struct Binding {
 		QString key;
 		BindKind kind;
@@ -4550,6 +4773,20 @@ private:
 		return sl;
 	}
 
+	QLineEdit *AddText(QVBoxLayout *l, const QString &label, const char *key, const QString &placeholder)
+	{
+		l->addWidget(new QLabel(label, this));
+		auto *le = new QLineEdit(this);
+		le->setPlaceholderText(placeholder);
+		l->addWidget(le);
+		m_binds.push_back({QString::fromLatin1(key), BindText, le, 1.0, nullptr, QString(), 0});
+		const QByteArray k = key;
+		connect(le, &QLineEdit::editingFinished, this, [this, k, le]() {
+			if (!m_loading) ApplyString(k.constData(), le->text());
+		});
+		return le;
+	}
+
 	void LoadBindings(obs_data_t *s)
 	{
 		for (const Binding &b : m_binds) {
@@ -4561,6 +4798,9 @@ private:
 				break;
 			case BindCombo:
 				static_cast<QComboBox *>(b.w)->setCurrentIndex((int)obs_data_get_int(s, k.constData()));
+				break;
+			case BindText:
+				static_cast<QLineEdit *>(b.w)->setText(QString::fromUtf8(obs_data_get_string(s, k.constData())));
 				break;
 			case BindSlider: {
 				const double v = obs_data_get_double(s, k.constData());
@@ -4772,6 +5012,40 @@ private:
 		AddSlider(el, tr("Speed"), "fx_speed", 0.2, 3.0, 0.05);
 		AddSlider(el, tr("Size"), "fx_size", 0.4, 3.0, 0.05);
 		AddSlider(el, tr("Wind"), "fx_wind", -2.0, 2.0, 0.05);
+
+		auto *pl = page(tr("Potion effects"));
+		AddCheck(pl, tr("Emit potion particles"), "potion_fx");
+		AddCheck(pl, tr("Invisible"), "invisible",
+			 tr("Hides the player, cape, face and shadow but keeps armor, held items and particles. Also turns on when 'invisibility' is in the effects list."));
+		auto *potionText = AddText(pl, tr("Effects (names or #hex)"), "potion_effects", tr("speed, regeneration, #ff8800"));
+		pl->addWidget(new QLabel(tr("Quick add"), this));
+		auto *addCombo = new QComboBox(this);
+		addCombo->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+		addCombo->setMinimumContentsLength(6);
+		addCombo->addItem(tr("Choose an effect..."));
+		for (int i = 0; i < kPotionDefCount; ++i) addCombo->addItem(QString::fromLatin1(kPotionDefs[i].id));
+		pl->addWidget(addCombo);
+		connect(addCombo, QOverload<int>::of(&QComboBox::activated), this, [this, potionText, addCombo](int i) {
+			if (i <= 0) return;
+			QString cur = potionText->text().trimmed();
+			if (!cur.isEmpty() && !cur.endsWith(QLatin1Char(','))) cur += QStringLiteral(", ");
+			cur += addCombo->itemText(i);
+			potionText->setText(cur);
+			ApplyString("potion_effects", cur);
+			addCombo->setCurrentIndex(0);
+		});
+		auto *clearFx = new QPushButton(tr("Clear effects"), this);
+		pl->addWidget(clearFx);
+		connect(clearFx, &QPushButton::clicked, this, [this, potionText]() {
+			potionText->clear();
+			ApplyString("potion_effects", QString());
+		});
+		AddSlider(pl, tr("Amount"), "potion_density", 0.2, 3.0, 0.05);
+		AddCheck(pl, tr("Faint (beacon style)"), "potion_faint");
+		auto *potionNote = new QLabel(tr("With the Minecraft link on, effects from the game are added automatically."), this);
+		potionNote->setWordWrap(true);
+		potionNote->setStyleSheet(QStringLiteral("color:#9aa; font-size:10px;"));
+		pl->addWidget(potionNote);
 
 		auto fit = [this](int idx) {
 			for (int i = 0; i < m_stack->count(); ++i) {
@@ -5661,7 +5935,7 @@ private:
 		return out;
 	}
 
-	void Apply(const QString &sig, const int mats[4], const QString &hand, const QString &off, const QString &foil)
+	void Apply(const QString &sig, const int mats[4], const QString &hand, const QString &off, const QString &foil, const QString &potion)
 	{
 		for (const QString &n : m_linked) {
 			if (m_applied.value(n) == sig) continue;
@@ -5672,6 +5946,7 @@ private:
 			for (int i = 0; i < 4; ++i) obs_data_set_int(s, kArmorKeys[i], mats[i]);
 			obs_data_set_string(s, "held_item", hand.toUtf8().constData());
 			obs_data_set_string(s, "held_item_off", off.toUtf8().constData());
+			obs_data_set_string(s, "potion_link", potion.toUtf8().constData());
 			for (int i = 0; i < 6; ++i) obs_data_set_bool(s, kFoilKeys[i], foil.size() > i && foil.at(i) == QLatin1Char('1'));
 			obs_source_update(src, s);
 			obs_data_release(s);
@@ -5704,7 +5979,7 @@ private:
 		if (!active) {
 			g_link_hurt.store(0.f);
 			const int none[4] = {0, 0, 0, 0};
-			Apply(QStringLiteral("off"), none, QString(), QString(), QStringLiteral("000000"));
+			Apply(QStringLiteral("off"), none, QString(), QString(), QStringLiteral("000000"), QString());
 			return;
 		}
 		g_link_hurt.store((float)std::clamp(o.value(QStringLiteral("hurt")).toDouble(), 0.0, 1.0));
@@ -5716,8 +5991,19 @@ private:
 		const QString hand = CleanItem(o.value(QStringLiteral("hand")).toString());
 		const QString off = CleanItem(o.value(QStringLiteral("offhand")).toString());
 		const QString foil = o.value(QStringLiteral("foil")).toString();
-		const QString sig = QStringLiteral("%1,%2,%3,%4,%5,%6,%7").arg(mats[0]).arg(mats[1]).arg(mats[2]).arg(mats[3]).arg(hand, off, foil);
-		Apply(sig, mats, hand, off, foil);
+		QStringList effect_names;
+		const QJsonValue ev = o.value(QStringLiteral("effects"));
+		if (ev.isArray()) {
+			for (const QJsonValue &e : ev.toArray()) {
+				QString nm = e.isString() ? e.toString() : e.toObject().value(QStringLiteral("id")).toString();
+				if (nm.isEmpty() && e.isObject()) nm = e.toObject().value(QStringLiteral("name")).toString();
+				nm = CleanItem(nm.section(QLatin1Char(':'), -1).section(QLatin1Char('.'), -1));
+				if (!nm.isEmpty()) effect_names.append(nm);
+			}
+		}
+		const QString potion = effect_names.join(QLatin1Char(','));
+		const QString sig = QStringLiteral("%1,%2,%3,%4,%5,%6,%7,%8").arg(mats[0]).arg(mats[1]).arg(mats[2]).arg(mats[3]).arg(hand, off, foil).arg(potion);
+		Apply(sig, mats, hand, off, foil, potion);
 	}
 };
 
